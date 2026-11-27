@@ -41,14 +41,22 @@ install: build
 	@ln -sf "/Applications/$(APP_NAME).app/Contents/MacOS/pasto-cli" "$(HOME)/.local/bin/pasto"
 	@echo "Installed /Applications/$(APP_NAME).app and linked $(HOME)/.local/bin/pasto"
 
-dmg: build
-	@echo "Creating DMG: $(DMG_NAME)"
-	@rm -rf dmg-contents $(DMG_NAME)
+dmg: generate
+	@echo "Building Universal (arm64 + x86_64) Release for DMG: $(DMG_NAME)"
+	xcodebuild -project $(PROJECT_DIR)/$(PROJECT_NAME).xcodeproj \
+		-scheme $(PROJECT_NAME) \
+		-configuration Release \
+		-derivedDataPath $(BUILD_DIR) \
+		ARCHS="arm64 x86_64" \
+		ONLY_ACTIVE_ARCH=NO \
+		build
+	@rm -rf dmg-contents "$(DMG_NAME)"
 	@mkdir -p dmg-contents
 	@cp -R "$(BUILD_DIR)/Build/Products/Release/$(APP_NAME).app" dmg-contents/
 	@if command -v create-dmg &> /dev/null; then \
 		create-dmg \
 			--volname "Pasto" \
+			--volicon "PestoClipboard/PestoClipboard/Assets.xcassets/AppIcon.appiconset/icon_512x512.png" \
 			--window-pos 200 120 \
 			--window-size 600 400 \
 			--icon-size 100 \
@@ -57,7 +65,9 @@ dmg: build
 			--app-drop-link 450 185 \
 			"$(DMG_NAME)" \
 			dmg-contents/ || true; \
-	else \
+	fi
+	@if [ ! -f "$(DMG_NAME)" ]; then \
+		ln -sf /Applications dmg-contents/Applications; \
 		hdiutil create -volname "Pasto" -srcfolder dmg-contents -ov -format UDZO "$(DMG_NAME)"; \
 	fi
 	@rm -rf dmg-contents

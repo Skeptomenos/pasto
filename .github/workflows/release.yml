@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,7 +13,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build and Release
+    name: Build and Release Pasto
     runs-on: macos-15
 
     steps:
@@ -25,27 +26,39 @@ jobs:
           echo "Using Xcode: $LATEST_XCODE"
           sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
 
-      - name: Show Xcode version
-        run: |
-          xcodebuild -version
-          swift --version
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install tools
+        run: brew install xcodegen create-dmg
 
       - name: Generate Xcode project
         run: xcodegen generate --spec PestoClipboard/project.yml
 
-      - name: Extract version from tag
+      - name: Extract version
         id: version
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION=$(grep -m1 'MARKETING_VERSION:' PestoClipboard/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
 
-      - name: Install Apple certificate
+      - name: Check signing configuration
+        id: signing
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ]; then
+            echo "signed=true" >> $GITHUB_OUTPUT
+          else
+            echo "signed=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Install Apple Developer ID certificate
+        if: steps.signing.outputs.signed == 'true'
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
-          # Create temporary keychain
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
 
@@ -53,7 +66,6 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
-          # Import certificate
           CERTIFICATE_PATH=$RUNNER_TEMP/certificate.p12
           echo -n "$APPLE_CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
 
@@ -66,7 +78,6 @@ jobs:
 
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
-
           echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> $GITHUB_ENV
 
       - name: Resolve Swift Package Dependencies
@@ -75,7 +86,8 @@ jobs:
             -project PestoClipboard/PestoClipboard.xcodeproj \
             -scheme PestoClipboard
 
-      - name: Build and Sign Release
+      - name: Build Universal Release (Signed)
+        if: steps.signing.outputs.signed == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
@@ -84,8 +96,8 @@ jobs:
             -scheme PestoClipboard \
             -configuration Release \
             -derivedDataPath build \
-            -arch arm64 \
-            -arch x86_64 \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Developer ID Application" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
@@ -93,72 +105,75 @@ jobs:
             CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             OTHER_CODE_SIGN_FLAGS="--timestamp --keychain $KEYCHAIN_PATH"
 
+      - name: Build Universal Release (Ad-hoc)
+        if: steps.signing.outputs.signed != 'true'
+        run: |
+          xcodebuild build \
+            -project PestoClipboard/PestoClipboard.xcodeproj \
+            -scheme PestoClipboard \
+            -configuration Release \
+            -derivedDataPath build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-"
+
       - name: Notarize app
+        if: steps.signing.outputs.signed == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          APP_PATH="build/Build/Products/Release/Pesto Clipboard.app"
-
-          # Create a ZIP for notarization
-          ditto -c -k --keepParent "$APP_PATH" "PestoClipboard.zip"
-
-          # Submit for notarization
-          xcrun notarytool submit "PestoClipboard.zip" \
+          APP_PATH="build/Build/Products/Release/Pasto.app"
+          ditto -c -k --keepParent "$APP_PATH" "Pasto.zip"
+          xcrun notarytool submit "Pasto.zip" \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_ID_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" \
             --wait
-
-          # Staple the notarization ticket
           xcrun stapler staple "$APP_PATH"
-
-      - name: Install create-dmg
-        run: brew install create-dmg
 
       - name: Create DMG
         run: |
-          APP_PATH="build/Build/Products/Release/Pesto Clipboard.app"
-          DMG_NAME="PestoClipboard-${{ steps.version.outputs.VERSION }}.dmg"
+          APP_PATH="build/Build/Products/Release/Pasto.app"
+          DMG_NAME="Pasto-${{ steps.version.outputs.VERSION }}.dmg"
 
-          # Create a temporary directory for DMG contents
           mkdir -p dmg-contents
           cp -R "$APP_PATH" dmg-contents/
 
-          # Create the DMG
           create-dmg \
-            --volname "Pesto Clipboard" \
+            --volname "Pasto" \
             --volicon "PestoClipboard/PestoClipboard/Assets.xcassets/AppIcon.appiconset/icon_512x512.png" \
             --window-pos 200 120 \
             --window-size 600 400 \
             --icon-size 100 \
-            --icon "Pesto Clipboard.app" 150 185 \
-            --hide-extension "Pesto Clipboard.app" \
+            --icon "Pasto.app" 150 185 \
+            --hide-extension "Pasto.app" \
             --app-drop-link 450 185 \
             "$DMG_NAME" \
-            dmg-contents/ \
-            || true  # create-dmg returns non-zero even on success sometimes
+            dmg-contents/ || true
 
-          # Verify DMG was created
           if [ ! -f "$DMG_NAME" ]; then
-            echo "DMG creation failed, trying simple method..."
-            hdiutil create -volname "Pesto Clipboard" -srcfolder dmg-contents -ov -format UDZO "$DMG_NAME"
+            ln -sf /Applications dmg-contents/Applications
+            hdiutil create -volname "Pasto" -srcfolder dmg-contents -ov -format UDZO "$DMG_NAME"
           fi
 
-          # Sign the DMG
-          codesign --sign "Developer ID Application" --timestamp --keychain "$KEYCHAIN_PATH" "$DMG_NAME"
-
-          # Notarize the DMG
-          xcrun notarytool submit "$DMG_NAME" \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --password "${{ secrets.APPLE_ID_PASSWORD }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
-            --wait
-
-          xcrun stapler staple "$DMG_NAME"
-
           echo "DMG_NAME=$DMG_NAME" >> $GITHUB_ENV
+
+      - name: Sign & Notarize DMG
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          codesign --sign "Developer ID Application" --timestamp --keychain "$KEYCHAIN_PATH" "$DMG_NAME"
+          xcrun notarytool submit "$DMG_NAME" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_ID_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG_NAME"
 
       - name: Calculate SHA256
         id: sha256
@@ -167,15 +182,11 @@ jobs:
           echo "SHA256=$SHA256" >> $GITHUB_OUTPUT
           echo "SHA256: $SHA256"
 
-      - name: Generate artifact attestation
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: ${{ env.DMG_NAME }}
-
       - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: Pesto Clipboard v${{ steps.version.outputs.VERSION }}
+          name: Pasto v${{ steps.version.outputs.VERSION }}
           draft: false
           prerelease: ${{ contains(github.ref, '-beta') || contains(github.ref, '-alpha') || contains(github.ref, '-rc') }}
           generate_release_notes: true
@@ -184,59 +195,21 @@ jobs:
             ## Installation
 
             1. Download `${{ env.DMG_NAME }}` below
-            2. Open the DMG and drag Pesto Clipboard to Applications
-            3. Launch from Applications
+            2. Open the DMG and drag **Pasto** to **Applications**
+            3. If macOS Gatekeeper warns on first launch (ad-hoc signed build), run:
+               ```bash
+               xattr -cr /Applications/Pasto.app
+               ```
+            4. Optional CLI (`pasto`): open **Pasto → Settings → General → Install 'pasto' CLI** (or link `/Applications/Pasto.app/Contents/MacOS/pasto-cli` to `~/.local/bin/pasto`).
 
             ## Verification
 
             SHA256: `${{ steps.sha256.outputs.SHA256 }}`
-
-            ```bash
-            echo "${{ steps.sha256.outputs.SHA256 }}  ${{ env.DMG_NAME }}" | shasum -a 256 -c
-            ```
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Update Homebrew tap
-        if: ${{ !contains(github.ref, '-beta') && !contains(github.ref, '-alpha') && !contains(github.ref, '-rc') }}
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          # Clone the tap repo
-          git clone https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/matthewpick/homebrew-pesto-clipboard.git tap-repo
-          cd tap-repo
-
-          # Update the cask
-          cat > Casks/pesto-clipboard.rb << 'EOF'
-          cask "pesto-clipboard" do
-            version "${{ steps.version.outputs.VERSION }}"
-            sha256 "${{ steps.sha256.outputs.SHA256 }}"
-
-            url "https://github.com/matthewpick/pesto-clipboard/releases/download/v#{version}/PestoClipboard-#{version}.dmg"
-            name "Pesto Clipboard"
-            desc "Clipboard manager for macOS"
-            homepage "https://github.com/matthewpick/pesto-clipboard"
-
-            depends_on macos: ">= :sonoma"
-
-            app "Pesto Clipboard.app"
-
-            zap trash: [
-              "~/Library/Application Support/PestoClipboard",
-              "~/Library/Preferences/com.pestoclipboard.PestoClipboard.plist",
-            ]
-          end
-          EOF
-
-          # Commit and push
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Casks/pesto-clipboard.rb
-          git commit -m "Update pesto-clipboard to ${{ steps.version.outputs.VERSION }}"
-          git push
-
       - name: Cleanup keychain
-        if: always()
+        if: always() && steps.signing.outputs.signed == 'true'
         run: |
           if [ -f "$KEYCHAIN_PATH" ]; then
             security delete-keychain "$KEYCHAIN_PATH"
