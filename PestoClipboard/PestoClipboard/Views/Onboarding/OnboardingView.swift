@@ -1,5 +1,5 @@
-import SwiftUI
 import KeyboardShortcuts
+import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
     case welcome = 0
@@ -22,7 +22,10 @@ struct OnboardingView: View {
                 case .hotkey:
                     HotkeyStepView()
                 case .autoPaste:
-                    AutoPasteStepView(pasteAutomatically: $settings.pasteAutomatically, launchAtLogin: $settings.launchAtLogin)
+                    AutoPasteStepView(
+                        pasteAutomatically: $settings.pasteAutomatically,
+                        launchAtLogin: $settings.launchAtLogin
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -39,6 +42,7 @@ struct OnboardingView: View {
             )
         }
         .frame(width: 480, height: 540)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
