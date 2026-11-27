@@ -18,12 +18,9 @@ class ClipboardMonitor: ObservableObject {
 
     @Published var isPaused: Bool = SettingsManager.shared.isPaused {
         didSet {
-            // Persist to settings
             SettingsManager.shared.isPaused = isPaused
 
             if !isPaused {
-                // When unpausing, update lastChangeCount to current
-                // and skip the next check cycle to avoid capturing current clipboard
                 lastChangeCount = NSPasteboard.general.changeCount
                 skipNextCheck = true
             }
@@ -37,11 +34,12 @@ class ClipboardMonitor: ObservableObject {
     }
 
     func startMonitoring() {
-        timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
+        stopMonitoring()
+        let scheduled = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             self?.checkForChanges()
         }
-        // Add to common run loop mode so it works during UI interactions
-        RunLoop.current.add(timer!, forMode: .common)
+        timer = scheduled
+        RunLoop.current.add(scheduled, forMode: .common)
     }
 
     func stopMonitoring() {
@@ -54,10 +52,8 @@ class ClipboardMonitor: ObservableObject {
     }
 
     private func checkForChanges() {
-        // Skip if paused
         guard !isPaused else { return }
 
-        // Skip one cycle after unpausing to avoid capturing current clipboard
         if skipNextCheck {
             skipNextCheck = false
             lastChangeCount = NSPasteboard.general.changeCount
@@ -70,32 +66,27 @@ class ClipboardMonitor: ObservableObject {
         guard currentChangeCount != lastChangeCount else { return }
         lastChangeCount = currentChangeCount
 
-        // Extract content from pasteboard
         extractAndStoreContent(from: pasteboard)
     }
 
     private func extractAndStoreContent(from pasteboard: NSPasteboard) {
         let settings = SettingsManager.shared
 
-        // Ignore clipboard content from Pesto itself (prevents re-capturing pasted items)
         if isFromPesto(pasteboard: pasteboard) {
             Self.logger.debug("Ignored clipboard content from Pesto (self-detection)")
             return
         }
 
-        // Ignore clipboard content from other devices (Universal Clipboard)
         if settings.ignoreRemoteClipboard && isFromRemoteDevice(pasteboard: pasteboard) {
             Self.logger.debug("Ignored remote clipboard content (Universal Clipboard)")
             return
         }
 
-        // Ignore password manager content (security) - configurable
         if settings.ignorePasswordManagers && isFromPasswordManager(pasteboard: pasteboard) {
             Self.logger.debug("Ignored password manager content")
             return
         }
 
-        // Check if the source app is ignored (frontmost app)
         if let frontApp = NSWorkspace.shared.frontmostApplication,
            let bundlePath = frontApp.bundleURL?.path,
            settings.ignoredApps.contains(bundlePath) {
@@ -103,25 +94,31 @@ class ClipboardMonitor: ObservableObject {
             return
         }
 
+        let sourceApp = SourceAppHelper.shared.captureFrontmostApp()
+
         // Check for files first (most specific)
         if settings.captureFiles, let fileURLs = extractFileURLs(from: pasteboard), !fileURLs.isEmpty {
             Self.logger.info("Captured \(fileURLs.count) file(s)")
-            historyManager.addFileItem(urls: fileURLs)
+            historyManager.addFileItem(urls: fileURLs, sourceApp: sourceApp)
+            enqueueNewestItemIntoPasteStackIfNeeded()
+            playCaptureSoundIfEnabled()
             return
         }
 
-        // Check for images - extract ALL available formats
+        // Check for images - extract ALL available formats + generate high-res card thumbnail
         if settings.captureImages {
             let imageContents = extractAllImageContents(from: pasteboard)
             if !imageContents.isEmpty {
-                // Find best format for thumbnail generation (prefer PNG/TIFF over PDF)
                 let thumbnailSourceData = imageContents.first { $0.type == NSPasteboard.PasteboardType.png.rawValue }?.data
                     ?? imageContents.first { $0.type == NSPasteboard.PasteboardType.tiff.rawValue }?.data
                     ?? imageContents.first?.data
 
                 let thumbnailData: Data?
                 if let sourceData = thumbnailSourceData {
-                    thumbnailData = ThumbnailGenerator.generateThumbnail(from: sourceData, maxSize: Constants.thumbnailMaxSize)
+                    thumbnailData = ThumbnailGenerator.generateThumbnail(
+                        from: sourceData,
+                        maxSize: Constants.cardThumbnailMaxSize
+                    )
                     if thumbnailData == nil {
                         Self.logger.warning("Failed to generate thumbnail for image")
                     }
@@ -131,7 +128,9 @@ class ClipboardMonitor: ObservableObject {
 
                 let totalSize = imageContents.reduce(0) { $0 + $1.data.count }
                 Self.logger.info("Captured image with \(imageContents.count) format(s), total \(totalSize) bytes")
-                historyManager.addImageItem(contents: imageContents, thumbnailData: thumbnailData)
+                historyManager.addImageItem(contents: imageContents, thumbnailData: thumbnailData, sourceApp: sourceApp)
+                enqueueNewestItemIntoPasteStackIfNeeded()
+                playCaptureSoundIfEnabled()
                 return
             }
         }
@@ -140,13 +139,11 @@ class ClipboardMonitor: ObservableObject {
         if settings.captureText {
             let (text, rtfData) = extractTextAndRTF(from: pasteboard)
             if let text = text, !text.isEmpty {
-                // Always store full fidelity (including RTF) in history — the source of
-                // truth — so toggling plaintext mode off later can still restore formatting.
                 Self.logger.info("Captured text (\(text.count) chars, RTF: \(rtfData != nil), plaintext mode: \(settings.plainTextMode))")
-                historyManager.addTextItem(text, rtfData: rtfData)
+                historyManager.addTextItem(text, rtfData: rtfData, sourceApp: sourceApp)
+                enqueueNewestItemIntoPasteStackIfNeeded()
+                playCaptureSoundIfEnabled()
 
-                // Plaintext mode strips formatting from the live clipboard only, so any
-                // paste in any app is plain while the stored item keeps its formatting.
                 if settings.plainTextMode, pasteboardHasFormatting(pasteboard) {
                     PasteHelper.writePlainText(text, to: pasteboard)
                     lastChangeCount = pasteboard.changeCount
@@ -155,8 +152,17 @@ class ClipboardMonitor: ObservableObject {
             }
         }
 
-        // Log when nothing was captured (pasteboard changed but no recognizable content)
         Self.logger.debug("Clipboard changed but no capturable content found. Types: \(pasteboard.types?.map(\.rawValue) ?? [], privacy: .public)")
+    }
+
+    private func enqueueNewestItemIntoPasteStackIfNeeded() {
+        guard PasteStackManager.shared.isActive, let newest = historyManager.items.first else { return }
+        PasteStackManager.shared.enqueue(newest)
+    }
+
+    private func playCaptureSoundIfEnabled() {
+        guard SettingsManager.shared.soundEffectsEnabled else { return }
+        NSSound(named: "Tink")?.play()
     }
 
     // MARK: - Remote Device Detection (Universal Clipboard)
@@ -169,8 +175,6 @@ class ClipboardMonitor: ObservableObject {
     // MARK: - Password Manager Detection
 
     private func isFromPasswordManager(pasteboard: NSPasteboard) -> Bool {
-        // Check for concealed/password manager pasteboard types
-        // 1Password and other password managers use these types
         let passwordManagerTypes = [
             "org.nspasteboard.ConcealedType",
             "org.nspasteboard.AutoGeneratedType",
@@ -191,12 +195,9 @@ class ClipboardMonitor: ObservableObject {
     // MARK: - Self-Detection (Ignore Pesto's own pastes)
 
     private func isFromPesto(pasteboard: NSPasteboard) -> Bool {
-        return pasteboard.types?.contains(Self.pestoPasteboardType) ?? false
+        pasteboard.types?.contains(Self.pestoPasteboardType) ?? false
     }
 
-    /// Whether the pasteboard carries rich-text formatting beyond a plain string
-    /// (RTF, RTFD or HTML). Used by plaintext mode to decide if the live clipboard
-    /// needs to be rewritten as plain text.
     private func pasteboardHasFormatting(_ pasteboard: NSPasteboard) -> Bool {
         let richTextTypes: [NSPasteboard.PasteboardType] = [.rtf, .rtfd, .html]
         return richTextTypes.contains { pasteboard.data(forType: $0) != nil }
@@ -204,31 +205,25 @@ class ClipboardMonitor: ObservableObject {
 
     // MARK: - Content Extraction
 
-    /// Represents a single pasteboard content format with its type and data
     struct PasteboardContent {
         let type: String
         let data: Data
     }
 
-    /// Supported image pasteboard types for multi-format capture
     private static let supportedImageTypes: Set<NSPasteboard.PasteboardType> = [
-        // Standard image formats
         .png,
         .tiff,
         .pdf,
         NSPasteboard.PasteboardType("public.jpeg"),
         NSPasteboard.PasteboardType("public.heic"),
-        // Adobe formats
         NSPasteboard.PasteboardType("com.adobe.pdf"),
         NSPasteboard.PasteboardType("com.adobe.illustrator.ai"),
-        // Affinity (Serif) native formats - preserves vectors/layers
         NSPasteboard.PasteboardType("com.seriflabs.persona.nodes"),
         NSPasteboard.PasteboardType("com.seriflabs.affinitydesigner"),
         NSPasteboard.PasteboardType("com.seriflabs.affinityphoto"),
-        NSPasteboard.PasteboardType("com.seriflabs.affinitypublisher"),
+        NSPasteboard.PasteboardType("com.seriflabs.affinitypublisher")
     ]
 
-    /// Extracts all available image formats from pasteboard (multi-format storage)
     private func extractAllImageContents(from pasteboard: NSPasteboard) -> [PasteboardContent] {
         var contents: [PasteboardContent] = []
 
@@ -240,7 +235,6 @@ class ClipboardMonitor: ObservableObject {
             }
         }
 
-        // If no direct formats found, try NSImage fallback and convert to PNG
         if contents.isEmpty, let image = NSImage(pasteboard: pasteboard), let pngData = image.pngData() {
             contents.append(PasteboardContent(type: NSPasteboard.PasteboardType.png.rawValue, data: pngData))
         }
@@ -249,70 +243,23 @@ class ClipboardMonitor: ObservableObject {
     }
 
     private func extractFileURLs(from pasteboard: NSPasteboard) -> [URL]? {
-        // Try to get file URLs
         guard let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [
             .urlReadingFileURLsOnly: true
         ]) as? [URL], !urls.isEmpty else {
             return nil
         }
 
-        // Filter to only existing files
         let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
         return existingURLs.isEmpty ? nil : existingURLs
     }
 
-    private func extractImageData(from pasteboard: NSPasteboard) -> Data? {
-        // Try different image types
-        let imageTypes: [NSPasteboard.PasteboardType] = [
-            .png,
-            .tiff,
-            NSPasteboard.PasteboardType("public.jpeg")
-        ]
-
-        for type in imageTypes {
-            if let data = pasteboard.data(forType: type) {
-                return data
-            }
-        }
-
-        // Try reading as NSImage and convert to PNG
-        if let image = NSImage(pasteboard: pasteboard) {
-            if let pngData = image.pngData() {
-                return pngData
-            }
-            Self.logger.warning("Failed to convert NSImage to PNG data")
-        }
-
-        return nil
-    }
-
-    private func extractText(from pasteboard: NSPasteboard) -> String? {
-        // Try plain text first
-        if let text = pasteboard.string(forType: .string) {
-            return text
-        }
-
-        // Try RTF and extract plain text
-        if let rtfData = pasteboard.data(forType: .rtf) {
-            if let attributedString = NSAttributedString(rtf: rtfData, documentAttributes: nil) {
-                return attributedString.string
-            }
-        }
-
-        return nil
-    }
-
-    /// Extracts both plain text and RTF data from pasteboard
-    /// Returns tuple of (plainText, rtfData) where rtfData is nil if no RTF formatting exists
     private func extractTextAndRTF(from pasteboard: NSPasteboard) -> (String?, Data?) {
-        // Check for RTF data first
         if let rtfData = pasteboard.data(forType: .rtf) {
             if let attributedString = NSAttributedString(rtf: rtfData, documentAttributes: nil) {
                 return (attributedString.string, rtfData)
             }
         }
 
-        // Fall back to plain text (no RTF data)
         if let text = pasteboard.string(forType: .string) {
             return (text, nil)
         }

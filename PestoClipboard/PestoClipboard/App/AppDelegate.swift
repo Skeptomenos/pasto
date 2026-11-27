@@ -7,7 +7,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var clipboardMonitor: ClipboardMonitor?
     private var historyManager: ClipboardHistoryManager?
 
+    private static var isRunningTests: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestBundlePath"] != nil
+            || env["XCTestSessionIdentifier"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Self.isRunningTests {
+            return
+        }
+
         // Log accessibility permission status (but don't prompt - that happens in onboarding)
         if AccessibilityHelper.hasPermission {
             print("✅ Accessibility permission granted - paste will work")
@@ -58,4 +70,5 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension KeyboardShortcuts.Name {
     static let openHistory = Self("openHistory", default: .init(.v, modifiers: [.command, .shift]))
+    static let openPasteStack = Self("openPasteStack", default: .init(.c, modifiers: [.command, .shift]))
 }

@@ -16,10 +16,102 @@ public class ClipboardItem: NSManagedObject, Identifiable {
     @NSManaged public var totalSizeBytes: Int64
     @NSManaged public var contents: Set<ClipboardItemContent>?
 
+    // MARK: - Paste Rich Metadata Attributes
+
+    @NSManaged public var sourceAppBundleID: String?
+    @NSManaged public var sourceAppName: String?
+    @NSManaged public var sourceAppPath: String?
+    @NSManaged public var sourceAppColorHex: String?
+    @NSManaged public var customTitle: String?
+    @NSManaged public var detectedColorHex: String?
+    @NSManaged public var detectedURL: String?
+    @NSManaged public var linkTitle: String?
+    @NSManaged public var linkPreviewData: Data?
+    @NSManaged public var ocrText: String?
+    @NSManaged public var searchableText: String?
+    @NSManaged public var imageWidth: Int32
+    @NSManaged public var imageHeight: Int32
+    @NSManaged public var pinboards: Set<Pinboard>?
+
     // MARK: - Computed Properties
 
     var itemType: ClipboardItemType {
         ClipboardItemType(rawValue: contentType) ?? .text
+    }
+
+    /// Semantic Paste card classification (Text, Link, Image, File, Color, Code).
+    var cardKind: PasteCardKind {
+        switch itemType {
+        case .image:
+            return .image
+        case .file:
+            return .file
+        case .text, .rtf:
+            if detectedColorHex != nil || ColorParser.parse(textContent) != nil {
+                return .color
+            }
+            if detectedURL != nil || MetadataEnrichmentService.detectSingleURL(in: textContent) != nil {
+                return .link
+            }
+            if CodeDetector.looksLikeCode(textContent) {
+                return .code
+            }
+            return .text
+        }
+    }
+
+    var parsedColor: ParsedColor? {
+        if let hex = detectedColorHex, let parsed = ColorParser.parse(hex) {
+            return parsed
+        }
+        return ColorParser.parse(textContent)
+    }
+
+    var effectiveHeaderColorHex: String {
+        if let color = parsedColor {
+            return color.hex
+        }
+        if let appHex = sourceAppColorHex, !appHex.isEmpty {
+            return appHex
+        }
+        return cardKind.defaultHeaderHex
+    }
+
+    var sortedPinboards: [Pinboard] {
+        (pinboards ?? []).sorted {
+            if $0.sortOrder != $1.sortOrder {
+                return $0.sortOrder < $1.sortOrder
+            }
+            return $0.createdAt < $1.createdAt
+        }
+    }
+
+    var urlValue: URL? {
+        if let detectedURL, let url = URL(string: detectedURL) {
+            return url
+        }
+        return MetadataEnrichmentService.detectSingleURL(in: textContent)
+    }
+
+    var urlHostDisplay: String? {
+        guard let url = urlValue, let host = url.host else { return nil }
+        let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let path = url.path
+        if path.isEmpty || path == "/" {
+            return cleanHost
+        }
+        return cleanHost + path
+    }
+
+    var imageDimensionsText: String? {
+        if imageWidth > 0 && imageHeight > 0 {
+            return "\(imageWidth) × \(imageHeight)"
+        }
+        return nil
+    }
+
+    var characterCount: Int {
+        textContent?.count ?? 0
     }
 
     var fileURLs: [URL]? {
@@ -29,6 +121,11 @@ public class ClipboardItem: NSManagedObject, Identifiable {
         }
         set {
             fileURLsData = try? JSONEncoder().encode(newValue)
+            if let urls = newValue, !urls.isEmpty {
+                searchableText = urls.map { $0.path }.joined(separator: "\n")
+            } else {
+                searchableText = nil
+            }
         }
     }
 
@@ -84,7 +181,8 @@ public class ClipboardItem: NSManagedObject, Identifiable {
         imageData: Data? = nil,
         thumbnailData: Data? = nil,
         fileURLs: [URL]? = nil,
-        contentHash: String
+        contentHash: String,
+        sourceApp: SourceAppInfo? = nil
     ) -> ClipboardItem {
         let item = ClipboardItem(context: context)
         item.id = UUID()
@@ -97,6 +195,28 @@ public class ClipboardItem: NSManagedObject, Identifiable {
         item.thumbnailData = thumbnailData
         item.fileURLs = fileURLs
         item.isPinned = false
+
+        if let sourceApp {
+            item.sourceAppBundleID = sourceApp.bundleID
+            item.sourceAppName = sourceApp.name
+            item.sourceAppPath = sourceApp.bundlePath
+            item.sourceAppColorHex = sourceApp.colorHex
+        }
+
+        if let textContent {
+            if let parsedColor = ColorParser.parse(textContent) {
+                item.detectedColorHex = parsedColor.hex
+            } else if let url = MetadataEnrichmentService.detectSingleURL(in: textContent) {
+                item.detectedURL = url.absoluteString
+            }
+        }
+
+        if let imageData,
+           let dims = MetadataEnrichmentService.extractImageDimensions(from: imageData) {
+            item.imageWidth = Int32(dims.width)
+            item.imageHeight = Int32(dims.height)
+        }
+
         return item
     }
 }
@@ -105,7 +225,7 @@ public class ClipboardItem: NSManagedObject, Identifiable {
 
 extension ClipboardItem {
     @nonobjc public class func fetchRequest() -> NSFetchRequest<ClipboardItem> {
-        return NSFetchRequest<ClipboardItem>(entityName: "ClipboardItem")
+        NSFetchRequest<ClipboardItem>(entityName: "ClipboardItem")
     }
 
     static func allItemsFetchRequest() -> NSFetchRequest<ClipboardItem> {
@@ -118,7 +238,10 @@ extension ClipboardItem {
         let request = fetchRequest()
         request.sortDescriptors = [NSSortDescriptor(keyPath: \ClipboardItem.createdAt, ascending: false)]
         if !query.isEmpty {
-            request.predicate = NSPredicate(format: "textContent CONTAINS[cd] %@", query)
+            request.predicate = NSPredicate(
+                format: "textContent CONTAINS[cd] %@ OR customTitle CONTAINS[cd] %@ OR linkTitle CONTAINS[cd] %@ OR detectedURL CONTAINS[cd] %@ OR sourceAppName CONTAINS[cd] %@ OR ocrText CONTAINS[cd] %@ OR searchableText CONTAINS[cd] %@",
+                query, query, query, query, query, query, query
+            )
         }
         return request
     }

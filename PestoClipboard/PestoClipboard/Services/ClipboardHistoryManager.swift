@@ -23,6 +23,24 @@ protocol ClipboardHistoryManaging: AnyObject {
     func clearAllIncludingStarred()
 }
 
+extension ClipboardHistoryManaging {
+    func addTextItem(_ text: String, rtfData: Data?, sourceApp: SourceAppInfo?) {
+        addTextItem(text, rtfData: rtfData)
+    }
+
+    func addImageItem(imageData: Data, thumbnailData: Data?, sourceApp: SourceAppInfo?) {
+        addImageItem(imageData: imageData, thumbnailData: thumbnailData)
+    }
+
+    func addImageItem(contents: [ClipboardMonitor.PasteboardContent], thumbnailData: Data?, sourceApp: SourceAppInfo?) {
+        addImageItem(contents: contents, thumbnailData: thumbnailData)
+    }
+
+    func addFileItem(urls: [URL], sourceApp: SourceAppInfo?) {
+        addFileItem(urls: urls)
+    }
+}
+
 // MARK: - Implementation
 
 class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
@@ -38,6 +56,7 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     }
 
     @Published var items: [ClipboardItem] = []
+    @Published var pinboards: [Pinboard] = []
     @Published var lastError: ClipboardError?
 
     enum ClipboardError: LocalizedError {
@@ -69,10 +88,10 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         self.persistenceController = persistenceController
         self.maxItemsOverride = maxItems
         fetchItems()
-
+        fetchPinboards()
     }
 
-    // MARK: - Fetch
+    // MARK: - Fetch History & Pinboards
 
     func fetchItems() {
         let request = ClipboardItem.allItemsFetchRequest()
@@ -81,6 +100,15 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         } catch {
             print("Failed to fetch clipboard items: \(error)")
             lastError = .fetchFailed(error)
+        }
+    }
+
+    func fetchPinboards() {
+        let request = Pinboard.allPinboardsFetchRequest()
+        do {
+            pinboards = try viewContext.fetch(request)
+        } catch {
+            print("Failed to fetch pinboards: \(error)")
         }
     }
 
@@ -94,15 +122,136 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         }
     }
 
+    // MARK: - Default Starter Pinboards
+
+    func seedDefaultPinboardsIfNeeded() {
+        let key = "hasSeededDefaultPastePinboards"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+
+        guard pinboards.isEmpty else { return }
+        let defaults: [(String, PinboardColor)] = [
+            (String(localized: "Useful Links"), .red),
+            (String(localized: "Important Notes"), .yellow),
+            (String(localized: "Code Snippets"), .blue)
+        ]
+        for (idx, entry) in defaults.enumerated() {
+            Pinboard.create(
+                in: viewContext,
+                name: entry.0,
+                colorHex: entry.1.rawValue,
+                sortOrder: Int16(idx)
+            )
+        }
+        savePinboardsAndRefresh()
+    }
+
+    // MARK: - Pinboard CRUD & Membership
+
+    @discardableResult
+    func createPinboard(name: String, colorHex: String = PinboardColor.blue.rawValue) -> Pinboard {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? String(localized: "New Pinboard") : trimmed
+        let nextOrder = Int16((pinboards.map(\.sortOrder).max() ?? -1) + 1)
+        let board = Pinboard.create(
+            in: viewContext,
+            name: finalName,
+            colorHex: colorHex,
+            sortOrder: nextOrder
+        )
+        savePinboardsAndRefresh()
+        return board
+    }
+
+    func renamePinboard(_ pinboard: Pinboard, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pinboard.name = trimmed
+        savePinboardsAndRefresh()
+    }
+
+    func updatePinboardColor(_ pinboard: Pinboard, colorHex: String) {
+        pinboard.colorHex = colorHex
+        savePinboardsAndRefresh()
+    }
+
+    func movePinboard(from sourceIndex: Int, to destinationIndex: Int) {
+        guard pinboards.indices.contains(sourceIndex),
+              pinboards.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return }
+        var ordered = pinboards
+        let moving = ordered.remove(at: sourceIndex)
+        ordered.insert(moving, at: destinationIndex)
+        for (idx, board) in ordered.enumerated() {
+            board.sortOrder = Int16(idx)
+        }
+        savePinboardsAndRefresh()
+    }
+
+    func deletePinboard(_ pinboard: Pinboard) {
+        let affectedItems = Array(pinboard.items ?? [])
+        viewContext.delete(pinboard)
+        for item in affectedItems {
+            let remaining = (item.pinboards ?? []).filter { $0 != pinboard && !$0.isDeleted }
+            if remaining.isEmpty {
+                item.isPinned = false
+            }
+        }
+        saveAndRefresh()
+        fetchPinboards()
+    }
+
+    func addItem(_ item: ClipboardItem, to pinboard: Pinboard) {
+        var current = item.pinboards ?? []
+        current.insert(pinboard)
+        item.pinboards = current
+        item.isPinned = true
+        saveAndRefresh()
+        fetchPinboards()
+    }
+
+    func removeItem(_ item: ClipboardItem, from pinboard: Pinboard) {
+        var current = item.pinboards ?? []
+        current.remove(pinboard)
+        item.pinboards = current
+        if current.isEmpty {
+            item.isPinned = false
+        }
+        saveAndRefresh()
+        fetchPinboards()
+    }
+
+    func toggleItem(_ item: ClipboardItem, in pinboard: Pinboard) {
+        if (item.pinboards ?? []).contains(pinboard) {
+            removeItem(item, from: pinboard)
+        } else {
+            addItem(item, to: pinboard)
+        }
+    }
+
+    func isItem(_ item: ClipboardItem, in pinboard: Pinboard) -> Bool {
+        (item.pinboards ?? []).contains(pinboard)
+    }
+
     // MARK: - Add Item
 
     func addTextItem(_ text: String, rtfData: Data? = nil) {
+        addTextItem(text, rtfData: rtfData, sourceApp: nil)
+    }
+
+    @discardableResult
+    func addTextItem(_ text: String, rtfData: Data? = nil, sourceApp: SourceAppInfo?) -> ClipboardItem? {
         let hash = computeHash(for: text)
 
-        // Check for duplicate
         if let existingItem = findItem(byHash: hash) {
+            if let sourceApp {
+                existingItem.sourceAppBundleID = sourceApp.bundleID
+                existingItem.sourceAppName = sourceApp.name
+                existingItem.sourceAppPath = sourceApp.bundlePath
+                existingItem.sourceAppColorHex = sourceApp.colorHex
+            }
             moveToTop(existingItem)
-            return
+            return existingItem
         }
 
         let itemType: ClipboardItemType = rtfData != nil ? .rtf : .text
@@ -111,50 +260,128 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
             type: itemType,
             textContent: text,
             rtfData: rtfData,
-            contentHash: hash
+            contentHash: hash,
+            sourceApp: sourceApp
         )
 
         saveAndRefresh()
         pruneIfNeeded()
+
+        // Enrich URL metadata in background when captured on persistent store
+        if !persistenceController.isInMemory, sourceApp != nil, let url = item.urlValue {
+            MetadataEnrichmentService.shared.enrichLinkMetadata(
+                for: item.id,
+                url: url,
+                historyManager: self
+            )
+        }
+
+        return item
+    }
+
+    @discardableResult
+    func createManualTextItem(title: String?, text: String, pinboard: Pinboard? = nil) -> ClipboardItem {
+        let trimmedText = text
+        let hash = computeHash(for: trimmedText + "::\(UUID().uuidString)")
+        let item = ClipboardItem.create(
+            in: viewContext,
+            type: .text,
+            textContent: trimmedText,
+            contentHash: hash
+        )
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        item.customTitle = (cleanTitle?.isEmpty == false) ? cleanTitle : nil
+        item.totalSizeBytes = Int64(trimmedText.utf8.count)
+
+        if let pinboard {
+            item.pinboards = [pinboard]
+            item.isPinned = true
+        }
+
+        saveAndRefresh()
+        fetchPinboards()
+        pruneIfNeeded()
+
+        if !persistenceController.isInMemory, let url = item.urlValue {
+            MetadataEnrichmentService.shared.enrichLinkMetadata(
+                for: item.id,
+                url: url,
+                historyManager: self
+            )
+        }
+
+        return item
     }
 
     func addImageItem(imageData: Data, thumbnailData: Data?) {
+        addImageItem(imageData: imageData, thumbnailData: thumbnailData, sourceApp: nil)
+    }
+
+    @discardableResult
+    func addImageItem(imageData: Data, thumbnailData: Data?, sourceApp: SourceAppInfo?) -> ClipboardItem {
         let hash = computeHash(for: imageData)
 
-        // Check for duplicate
         if let existingItem = findItem(byHash: hash) {
+            if let sourceApp {
+                existingItem.sourceAppBundleID = sourceApp.bundleID
+                existingItem.sourceAppName = sourceApp.name
+                existingItem.sourceAppPath = sourceApp.bundlePath
+                existingItem.sourceAppColorHex = sourceApp.colorHex
+            }
             moveToTop(existingItem)
-            return
+            return existingItem
         }
 
-        // No size limit - Core Data external storage handles large blobs
         let item = ClipboardItem.create(
             in: viewContext,
             type: .image,
             imageData: imageData,
             thumbnailData: thumbnailData,
-            contentHash: hash
+            contentHash: hash,
+            sourceApp: sourceApp
         )
         item.totalSizeBytes = Int64(imageData.count)
 
         saveAndRefresh()
         pruneIfNeeded()
+
+        if sourceApp != nil {
+            MetadataEnrichmentService.shared.enrichImageOCR(
+                for: item.id,
+                imageData: imageData,
+                historyManager: self
+            )
+        }
+
+        return item
     }
 
     func addImageItem(contents: [ClipboardMonitor.PasteboardContent], thumbnailData: Data?) {
-        guard !contents.isEmpty else { return }
+        addImageItem(contents: contents, thumbnailData: thumbnailData, sourceApp: nil)
+    }
 
-        // Compute hash from all content data combined for duplicate detection
+    @discardableResult
+    func addImageItem(
+        contents: [ClipboardMonitor.PasteboardContent],
+        thumbnailData: Data?,
+        sourceApp: SourceAppInfo?
+    ) -> ClipboardItem? {
+        guard !contents.isEmpty else { return nil }
+
         let combinedData = contents.reduce(Data()) { $0 + $1.data }
         let hash = computeHash(for: combinedData)
 
-        // Check for duplicate
         if let existingItem = findItem(byHash: hash) {
+            if let sourceApp {
+                existingItem.sourceAppBundleID = sourceApp.bundleID
+                existingItem.sourceAppName = sourceApp.name
+                existingItem.sourceAppPath = sourceApp.bundlePath
+                existingItem.sourceAppColorHex = sourceApp.colorHex
+            }
             moveToTop(existingItem)
-            return
+            return existingItem
         }
 
-        // Store primary image data (prefer PNG/TIFF for backward compatibility)
         let primaryData = contents.first { $0.type == NSPasteboard.PasteboardType.png.rawValue }?.data
             ?? contents.first { $0.type == NSPasteboard.PasteboardType.tiff.rawValue }?.data
             ?? contents.first?.data
@@ -164,14 +391,13 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
             type: .image,
             imageData: primaryData,
             thumbnailData: thumbnailData,
-            contentHash: hash
+            contentHash: hash,
+            sourceApp: sourceApp
         )
 
-        // Calculate total size
         let totalSize = contents.reduce(0) { $0 + $1.data.count }
         item.totalSizeBytes = Int64(totalSize)
 
-        // Store all formats in the contents relationship (preserving original order)
         for (index, content) in contents.enumerated() {
             let _ = ClipboardItemContent.create(
                 in: viewContext,
@@ -184,28 +410,93 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
 
         saveAndRefresh()
         pruneIfNeeded()
+
+        if sourceApp != nil, let primaryData {
+            MetadataEnrichmentService.shared.enrichImageOCR(
+                for: item.id,
+                imageData: primaryData,
+                historyManager: self
+            )
+        }
+
+        return item
     }
 
     func addFileItem(urls: [URL]) {
+        addFileItem(urls: urls, sourceApp: nil)
+    }
+
+    @discardableResult
+    func addFileItem(urls: [URL], sourceApp: SourceAppInfo?) -> ClipboardItem {
         let urlStrings = urls.map { $0.absoluteString }.sorted()
         let combined = urlStrings.joined(separator: "\n")
         let hash = computeHash(for: combined)
 
-        // Check for duplicate
         if let existingItem = findItem(byHash: hash) {
+            if let sourceApp {
+                existingItem.sourceAppBundleID = sourceApp.bundleID
+                existingItem.sourceAppName = sourceApp.name
+                existingItem.sourceAppPath = sourceApp.bundlePath
+                existingItem.sourceAppColorHex = sourceApp.colorHex
+            }
             moveToTop(existingItem)
-            return
+            return existingItem
         }
 
         let item = ClipboardItem.create(
             in: viewContext,
             type: .file,
             fileURLs: urls,
-            contentHash: hash
+            contentHash: hash,
+            sourceApp: sourceApp
         )
+
+        var bytes: Int64 = 0
+        for url in urls {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? Int64 {
+                bytes += size
+            }
+        }
+        item.totalSizeBytes = bytes
 
         saveAndRefresh()
         pruneIfNeeded()
+        return item
+    }
+
+    // MARK: - Async Enrichment Updates
+
+    func applyLinkMetadata(toItemWithID id: UUID, title: String?, previewImageData: Data?) {
+        let request = ClipboardItem.fetchRequest()
+        request.predicate = NSPredicate(format: "id == %@", id as CVarArg)
+        request.fetchLimit = 1
+        guard let item = try? viewContext.fetch(request).first else { return }
+
+        var changed = false
+        if let title, !title.isEmpty, item.linkTitle != title {
+            item.linkTitle = title
+            changed = true
+        }
+        if let previewImageData, item.linkPreviewData == nil {
+            item.linkPreviewData = previewImageData
+            changed = true
+        }
+        if changed {
+            try? viewContext.save()
+            objectWillChange.send()
+        }
+    }
+
+    func applyOCRText(toItemWithID id: UUID, ocrText: String) {
+        let request = ClipboardItem.fetchRequest()
+        request.predicate = NSPredicate(format: "id == %@", id as CVarArg)
+        request.fetchLimit = 1
+        guard let item = try? viewContext.fetch(request).first else { return }
+
+        item.ocrText = ocrText
+        try? viewContext.save()
+        objectWillChange.send()
     }
 
     // MARK: - Update
@@ -217,6 +508,16 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
 
     func togglePin(_ item: ClipboardItem) {
         item.isPinned.toggle()
+        if !item.isPinned {
+            item.pinboards = []
+        }
+        saveAndRefresh()
+        fetchPinboards()
+    }
+
+    func renameItem(_ item: ClipboardItem, newTitle: String?) {
+        let trimmed = newTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        item.customTitle = (trimmed?.isEmpty == false) ? trimmed : nil
         saveAndRefresh()
     }
 
@@ -224,11 +525,11 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         item.textContent = newText
         item.contentHash = computeHash(for: newText)
         item.createdAt = Date()
+        item.detectedColorHex = ColorParser.parse(newText)?.hex
+        item.detectedURL = MetadataEnrichmentService.detectSingleURL(in: newText)?.absoluteString
+        item.linkTitle = nil
+        item.linkPreviewData = nil
 
-        // The edit UI is a plain-text editor, so there is no formatting to carry over.
-        // Dropping the old RTF (and demoting the type) keeps the item self-consistent:
-        // leaving it in place would make the row render — and any rich-text app paste —
-        // the pre-edit text, since both prefer RTF over the plain string.
         item.rtfData = nil
         if item.itemType == .rtf {
             item.contentType = ClipboardItemType.text.rawValue
@@ -242,6 +543,8 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     func deleteItem(_ item: ClipboardItem) {
         viewContext.delete(item)
         saveAndRefresh()
+        fetchPinboards()
+        PasteStackManager.shared.pruneDeletedItems()
     }
 
     func deleteItems(at offsets: IndexSet) {
@@ -249,13 +552,10 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
             viewContext.delete(items[index])
         }
         saveAndRefresh()
+        fetchPinboards()
+        PasteStackManager.shared.pruneDeletedItems()
     }
 
-    /// Deletes every unpinned item in the store.
-    ///
-    /// Fetches rather than iterating `items`: that array holds whatever the UI is
-    /// currently showing, which is narrowed to the matches while a search is active.
-    /// Clearing only the visible subset would silently leave the rest behind.
     func clearAll() {
         deleteAll(predicate: NSPredicate(format: "isPinned == NO"))
     }
@@ -279,6 +579,8 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         }
 
         saveAndRefresh()
+        fetchPinboards()
+        PasteStackManager.shared.pruneDeletedItems()
     }
 
     // MARK: - Private Helpers
@@ -298,17 +600,24 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         }
     }
 
-    /// Enforces the current history limit by pruning excess items
+    private func savePinboardsAndRefresh() {
+        do {
+            try viewContext.save()
+            fetchPinboards()
+        } catch {
+            print("Failed to save pinboards: \(error)")
+            lastError = .saveFailed(error)
+        }
+    }
+
     func enforceHistoryLimit() {
         pruneIfNeeded()
     }
 
     private func pruneIfNeeded() {
-        // Count unpinned items
         let unpinnedItems = items.filter { !$0.isPinned }
 
         if unpinnedItems.count > maxItems {
-            // Delete oldest unpinned items
             let itemsToDelete = unpinnedItems.suffix(unpinnedItems.count - maxItems)
             for item in itemsToDelete {
                 viewContext.delete(item)
@@ -332,7 +641,6 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     func startAutoDeleteTimer() {
         stopAutoDeleteTimer()
 
-        // Subscribe to setting changes to trigger immediate cleanup
         SettingsManager.shared.$autoDeleteInterval
             .dropFirst()
             .sink { [weak self] _ in
@@ -340,10 +648,8 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
             }
             .store(in: &cancellables)
 
-        // Run immediately on start
         performAutoDeleteIfEnabled()
 
-        // Schedule timer to run every 5 minutes
         autoDeleteTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             self?.performAutoDeleteIfEnabled()
         }

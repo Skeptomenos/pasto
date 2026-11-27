@@ -3,11 +3,19 @@ import Foundation
 
 // MARK: - App Events
 
-enum AppEvent {
+enum AppEvent: Equatable {
     case showHistoryPanel
     case hideHistoryPanel
     case openHistoryPanel
     case deleteSelectedItem
+    case toggleQuickLook
+    case openNewTextItem
+    case renameSelectedItem
+    case editSelectedItem
+    case togglePasteStack
+    case cycleNextPinboard
+    case cyclePreviousPinboard
+    case focusSearch
 }
 
 // MARK: - App Event Bus
@@ -52,5 +60,37 @@ extension AppEventBus {
 
     func deleteSelectedItem() {
         send(.deleteSelectedItem)
+    }
+
+    func toggleQuickLook() {
+        send(.toggleQuickLook)
+    }
+
+    func openNewTextItem() {
+        send(.openNewTextItem)
+    }
+
+    func renameSelectedItem() {
+        send(.renameSelectedItem)
+    }
+
+    func editSelectedItem() {
+        send(.editSelectedItem)
+    }
+
+    func togglePasteStack() {
+        send(.togglePasteStack)
+    }
+
+    func cycleNextPinboard() {
+        send(.cycleNextPinboard)
+    }
+
+    func cyclePreviousPinboard() {
+        send(.cyclePreviousPinboard)
+    }
+
+    func focusSearch() {
+        send(.focusSearch)
     }
 }

@@ -10,6 +10,27 @@ extension Date {
         formatter.unitsStyle = .abbreviated
         return formatter.localizedString(for: self, relativeTo: Date())
     }
+
+    /// Returns a Paste-style human relative timestamp ("just now", "3 minutes ago", "2 hours ago").
+    var pasteRelativeTimeString: String {
+        let seconds = Date().timeIntervalSince(self)
+        if seconds < 45 {
+            return String(localized: "just now")
+        }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: self, relativeTo: Date())
+    }
+
+    /// Compact relative timestamp for Compact Mode cards ("now", "3m", "2h", "4d").
+    var pasteCompactTimeString: String {
+        let seconds = Int(max(0, Date().timeIntervalSince(self)))
+        if seconds < 60 { return String(localized: "now") }
+        if seconds < 3600 { return "\(seconds / 60)m" }
+        if seconds < 86_400 { return "\(seconds / 3600)h" }
+        if seconds < 604_800 { return "\(seconds / 86_400)d" }
+        return "\(seconds / 604_800)w"
+    }
 }
 
 // MARK: - String Extensions

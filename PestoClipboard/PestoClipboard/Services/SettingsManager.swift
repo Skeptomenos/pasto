@@ -36,6 +36,36 @@ class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(useTransparentBackground, forKey: "useTransparentBackground") }
     }
 
+    // MARK: - Paste Drawer & Privacy Settings
+
+    @Published var compactMode: Bool {
+        didSet { UserDefaults.standard.set(compactMode, forKey: "compactMode") }
+    }
+
+    @Published var drawerHeight: Double {
+        didSet {
+            let clamped = drawerHeight.clamped(
+                to: Double(Constants.minDrawerHeight)...Double(Constants.maxDrawerHeight)
+            )
+            if drawerHeight != clamped {
+                drawerHeight = clamped
+            }
+            UserDefaults.standard.set(drawerHeight, forKey: "drawerHeight")
+        }
+    }
+
+    @Published var showDuringScreenSharing: Bool {
+        didSet { UserDefaults.standard.set(showDuringScreenSharing, forKey: "showDuringScreenSharing") }
+    }
+
+    @Published var soundEffectsEnabled: Bool {
+        didSet { UserDefaults.standard.set(soundEffectsEnabled, forKey: "soundEffectsEnabled") }
+    }
+
+    @Published var cyclePinboardsOnRepeatShortcut: Bool {
+        didSet { UserDefaults.standard.set(cyclePinboardsOnRepeatShortcut, forKey: "cyclePinboardsOnRepeatShortcut") }
+    }
+
     // MARK: - Storage Settings
 
     @Published var captureText: Bool {
@@ -136,11 +166,19 @@ class SettingsManager: ObservableObject {
 
     private init() {
         self.launchAtLogin = UserDefaults.standard.bool(forKey: "launchAtLogin")
-        self.pasteAutomatically = UserDefaults.standard.object(forKey: "pasteAutomatically") as? Bool ?? false
+        self.pasteAutomatically = UserDefaults.standard.object(forKey: "pasteAutomatically") as? Bool ?? true
         self.plainTextMode = UserDefaults.standard.bool(forKey: "plainTextMode")
         self.isPaused = UserDefaults.standard.bool(forKey: "isPaused")
         self.hasCompletedOnboarding = UserDefaults.standard.bool(forKey: "hasCompletedOnboarding")
         self.useTransparentBackground = UserDefaults.standard.object(forKey: "useTransparentBackground") as? Bool ?? true
+
+        self.compactMode = UserDefaults.standard.bool(forKey: "compactMode")
+        let storedHeight = UserDefaults.standard.object(forKey: "drawerHeight") as? Double ?? Double(Constants.defaultDrawerHeight)
+        self.drawerHeight = storedHeight.clamped(to: Double(Constants.minDrawerHeight)...Double(Constants.maxDrawerHeight))
+        self.showDuringScreenSharing = UserDefaults.standard.object(forKey: "showDuringScreenSharing") as? Bool ?? true
+        self.soundEffectsEnabled = UserDefaults.standard.object(forKey: "soundEffectsEnabled") as? Bool ?? false
+        self.cyclePinboardsOnRepeatShortcut = UserDefaults.standard.object(forKey: "cyclePinboardsOnRepeatShortcut") as? Bool ?? false
+
         self.captureText = UserDefaults.standard.object(forKey: "captureText") as? Bool ?? true
         self.captureImages = UserDefaults.standard.object(forKey: "captureImages") as? Bool ?? true
         self.captureFiles = UserDefaults.standard.object(forKey: "captureFiles") as? Bool ?? true
