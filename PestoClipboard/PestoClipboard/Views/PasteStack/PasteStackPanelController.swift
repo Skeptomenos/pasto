@@ -46,6 +46,10 @@ final class PasteStackPanelController {
         panel?.isVisible ?? false
     }
 
+    var stackWindow: NSPanel? {
+        panel
+    }
+
     private init() {
         if let front = NSWorkspace.shared.frontmostApplication,
            front.bundleIdentifier != Bundle.main.bundleIdentifier {

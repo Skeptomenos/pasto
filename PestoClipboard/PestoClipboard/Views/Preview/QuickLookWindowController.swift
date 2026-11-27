@@ -84,8 +84,8 @@ private final class QuickLookPanel: NSPanel {
 final class QuickLookWindowController {
     static let shared = QuickLookWindowController()
 
-    private static let defaultSize = NSSize(width: 520, height: 380)
-    private static let minSize = NSSize(width: 420, height: 300)
+    private static let defaultSize = NSSize(width: 560, height: 390)
+    private static let minSize = NSSize(width: 440, height: 300)
     private static let maxSize = NSSize(width: 960, height: 760)
     private static let drawerGap: CGFloat = 16
 
@@ -98,6 +98,10 @@ final class QuickLookWindowController {
 
     var isVisible: Bool {
         panel?.isVisible ?? false
+    }
+
+    var previewWindow: NSPanel? {
+        panel
     }
 
     var currentItemID: UUID? {

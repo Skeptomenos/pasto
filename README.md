@@ -1,117 +1,71 @@
-# Pesto Clipboard
+# Pesto Clipboard — Paste Edition
 
-<img src="assets/app-icon.png" width="128" alt="Pesto Clipboard Icon">
+<img src="assets/app-icon.png" width="120" alt="Pesto Clipboard Icon">
 
-Fresh, free, and open-source clipboard management.
+A native macOS clipboard manager reimagined with the signature bottom-drawer shelf, rich visual cards, colored Pinboards, Power Search, Quick Look, and Paste Stack UX inspired by [Paste](https://pasteapp.io), built on top of [matthewpick/pesto-clipboard](https://github.com/matthewpick/pesto-clipboard).
 
-**Website:** [pestoclipboard.com](https://pestoclipboard.com)
+## Highlights
 
-## Features
-
-- **Menu Bar App**: Lives in your menu bar, out of the way
-- **Clipboard History**: Stores 500+ clipboard items (text, images, files)
-- **Search**: Quickly filter your clipboard history
-- **Global Hotkey**: Open history with Cmd+Shift+V (customizable)
-- **Plaintext Paste**: Strip formatting when pasting
-- **Launch at Login**: Start automatically when you log in
-
-## Screenshot
-
-<img src="assets/screenshot.png" width="400" alt="Pesto Clipboard Screenshot">
-
-## Requirements
-
-- macOS 14.0 (Sonoma) or later
-
-## Installation
-
-### Homebrew
-
-```bash
-brew install matthewpick/pesto-clipboard/pesto-clipboard
-```
-
-### Manual Download
-
-1. Download the latest `.dmg` from [GitHub Releases](https://github.com/matthewpick/pesto-clipboard/releases)
-2. Open the DMG and drag Pesto Clipboard to Applications
-3. Launch from Applications
-
-## Building from Source
-
-### Prerequisites
-
-- Xcode 15.0 or later
-- macOS 14.0 or later
-- [XcodeGen](https://github.com/yonaskolb/xcodegen) — `brew install xcodegen`
-
-The Xcode project is generated from `PestoClipboard/project.yml` by XcodeGen and is
-**not** checked into the repo, so you generate it before building. The
-KeyboardShortcuts package and all build settings (bundle id, entitlements, Info.plist,
-deployment target) are defined in `project.yml` — edit that, not the generated
-`.xcodeproj`.
-
-### Steps
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/matthewpick/pesto-clipboard.git
-   cd pesto-clipboard
-   ```
-
-2. Generate the Xcode project:
-   ```bash
-   make generate
-   # or directly: xcodegen generate --spec PestoClipboard/project.yml
-   ```
-
-3. Build and run:
-   ```bash
-   make build-debug   # build with xcodebuild
-   make test          # run the test suite
-   ```
-   Or open the generated project in Xcode:
-   ```bash
-   open PestoClipboard/PestoClipboard.xcodeproj
-   ```
-
-> The Makefile build/test targets run `make generate` automatically, so a clean
-> checkout builds in one step.
+- **Slide-Up Liquid Glass Bottom Drawer (`⇧⌘V`)** — Docks cleanly across the bottom of your active display with smooth spring animations and top-edge drag resizing.
+- **Rich Visual Cards** — Every copied item becomes a tactile `16pt` rounded card with a vibrant header colored after its source macOS application and displaying the app's native icon:
+  - **Text & Rich Text** — Normalized typography, bold/italic/color preservation, search match highlighting, and character count footer.
+  - **Code** — Automatic code snippet detection with monospaced syntax highlighting and line/character metrics.
+  - **Links** — Automatic `LinkPresentation` webpage title and OpenGraph hero preview fetching with clean domain badges.
+  - **Images** — Full-bleed Retina thumbnails with floating pixel-dimension capsules (`2400 × 1800`) and background on-device **Vision OCR** so text inside screenshots is searchable.
+  - **Colors** — Full-bleed color swatch cards (`#HEX`, `rgb()`, `hsl()`) with automatic WCAG contrast foreground selection.
+  - **Files** — Native `QuickLookThumbnailing` previews and Finder icons with shortened paths.
+- **Colored Pinboards** — Organize permanent snippets, links, colors, and templates into color-coded Pinboard tabs. Drag any card directly onto a Pinboard tab or assign items to multiple Pinboards via the `Pin` context submenu.
+- **Power Search & Smart Filter Chips (`⌘F` or just start typing)** — Instant search across text, custom card titles, URLs, source apps, filenames, and OCR text inside images, with one-click filter chips for **Content Type**, **Source App**, and **Date**.
+- **Quick Look Preview (`Space`)** — Inspect full scrollable text/code, zoomable full-res images with one-click OCR text extraction, color format copy buttons (`HEX`/`RGB`/`HSL`), and live Left/Right arrow navigation.
+- **Paste Stack (`⇧⌘C`)** — Collect multiple copies into a floating sequential queue, drag to reorder, reverse order, paste one-by-one, or paste all at once.
+- **Compact Mode & Screen-Sharing Privacy** — Scale the bottom drawer down to switch automatically into Compact Mode, and toggle *"Show during screen sharing"* in Settings → Rules & Privacy to hide clipboard history from calls and recordings.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
-|----------|--------|
-| Cmd+Shift+V | Open clipboard history |
-| 1-9 | Quick paste item by number |
-| Up/Down | Navigate history |
-| Return | Paste selected item |
-| Shift+Return | Paste as plain text |
-| Delete | Delete selected item |
+|---|---|
+| `⇧⌘V` | Show / hide bottom Paste drawer (customizable) |
+| `⇧⌘C` | Open / toggle Paste Stack (or add selected card to stack) |
+| `←` / `→` | Navigate cards horizontally |
+| `⌘[` / `⌘]` or `⌘←` / `⌘→` or `Tab` | Switch between Clipboard and Pinboards |
+| `↩` | Paste selected card into active app |
+| `⇧↩` | Paste selected card as Plain Text |
+| `⌘1` – `⌘9` (or `1` – `9`) | Quick Paste card 1 through 9 |
+| `Space` | Toggle Quick Look rich preview |
+| `⌘F` or `/` or type `a–z` | Activate Power Search |
+| `⌘C` | Copy selected card without pasting |
+| `⌘E` | Edit text item |
+| `⌘R` | Rename card custom title |
+| `⌘N` | Create new text snippet item |
+| `⌘P` | Quick-pin selected card |
+| `⌫` | Remove from Pinboard (in Pinboard) or delete item (in Clipboard) |
+| `⌘,` | Open Settings |
+| `Esc` | Close Quick Look → clear Search → hide Drawer |
+
+## Building & Testing from Source
+
+### Prerequisites
+- macOS 14.0 (Sonoma) or later
+- Xcode 15.0 or later
+- [XcodeGen](https://github.com/yonaskolb/xcodegen) (`brew install xcodegen`)
+
+### Commands
+
+```bash
+make generate      # Generate PestoClipboard.xcodeproj from PestoClipboard/project.yml
+make build-debug   # Build Debug app bundle
+make build         # Build Release app bundle
+make test          # Run full Swift Testing suite
+make install       # Build Release and copy to /Applications
+make dmg           # Package distributable DMG
+```
 
 ## Data Storage & Privacy
 
-Clipboard history is stored in a Core Data SQLite database:
-
-```
-~/Library/Application Support/PestoClipboard/
-```
-
-**Security:** The app does not use the macOS App Sandbox (a clipboard manager needs to read every pasteboard change, and sandboxing would orphan existing users' history in a container). Data is not encrypted at the app level — we rely on macOS FileVault (full-disk encryption) for data-at-rest protection, which is enabled by default on most Macs.
-
-**Password managers:** Clipboard content from password managers (1Password, Bitwarden, etc.) is ignored by default, detected via the markers those apps add to the pasteboard. You can toggle this off in Preferences.
-
-To forcefully delete all clipboard history, quit the app and run:
-
-```bash
-rm -rf ~/Library/Application\ Support/PestoClipboard/
-```
+- Stored locally on-device in `~/Library/Application Support/PestoClipboard/` (Core Data SQLite + external binary data storage).
+- Password manager clipboard markers (`1Password`, `Bitwarden`, `LastPass`, `org.nspasteboard.ConcealedType`) are ignored by default.
+- Completely offline — only copied HTTP/HTTPS links optionally fetch OpenGraph page titles/thumbnails directly from the target URL on your Mac.
 
 ## License
 
-MIT License - see LICENSE file for details.
-
-## Acknowledgments
-
-- Inspired by [Maccy](https://maccy.app) and [Copy 'Em](https://apprywhere.com/ce-mac.html)
-- [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) by Sindre Sorhus
+MIT License — forked from [matthewpick/pesto-clipboard](https://github.com/matthewpick/pesto-clipboard).

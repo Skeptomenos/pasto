@@ -24,6 +24,10 @@ class StatusBarController {
         panel?.isVisible ?? false
     }
 
+    var drawerWindow: NSPanel? {
+        panel
+    }
+
     func updateDrawerHeight(_ height: CGFloat) {
         panel.updateDrawerHeight(height)
     }
@@ -237,6 +241,12 @@ class StatusBarController {
             },
             onSettings: { [weak self] in
                 self?.showPreferencesAction()
+            },
+            onResizeHeight: { [weak self] newHeight in
+                self?.updateDrawerHeight(newHeight)
+            },
+            previousAppNameProvider: { [weak self] in
+                self?.previousAppName
             }
         )
 

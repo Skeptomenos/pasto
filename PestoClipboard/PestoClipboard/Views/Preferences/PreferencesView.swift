@@ -36,14 +36,50 @@ struct PreferencesView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // Sidebar
-            List(PreferenceTab.allCases, id: \.self, selection: $selectedTab) { tab in
-                Label(tab.localizedName, systemImage: tab.icon)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
+            // Custom native-styled sidebar (avoids NSOutlineView selection vibrancy glitches)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(PreferenceTab.allCases, id: \.self) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        selectedTab = tab
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(isSelected ? .white : Color(hex: "#0A84FF") ?? .accentColor)
+                                .frame(width: 22, height: 22)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(
+                                            isSelected
+                                                ? (Color(hex: "#0A84FF") ?? .accentColor)
+                                                : (Color(hex: "#0A84FF") ?? .accentColor).opacity(0.12)
+                                        )
+                                )
+
+                            Text(tab.localizedName)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
             }
-            .listStyle(.sidebar)
-            .frame(width: 175)
+            .padding(12)
+            .frame(width: 185)
+            .background(Color(nsColor: .underPageBackgroundColor).opacity(0.45))
 
             Divider()
 

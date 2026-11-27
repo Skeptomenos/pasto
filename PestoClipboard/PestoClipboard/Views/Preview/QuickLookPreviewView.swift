@@ -714,21 +714,23 @@ struct QuickLookPreviewView: View {
             Button {
                 ItemModalsController.shared.showRenameWindow(for: item, historyManager: historyManager)
             } label: {
-                Label("Rename...", systemImage: "pencil")
+                Label("Rename", systemImage: "pencil")
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
 
             if item.itemType == .text || item.itemType == .rtf {
                 Button {
                     EditWindowController.shared.showEditWindow(for: item, historyManager: historyManager)
                 } label: {
-                    Label("Edit...", systemImage: "square.and.pencil")
+                    Label("Edit", systemImage: "square.and.pencil")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             Spacer(minLength: 4)
@@ -753,11 +755,23 @@ struct QuickLookPreviewView: View {
             Button {
                 onPaste(item, settings.plainTextMode)
             } label: {
-                Text(pasteButtonTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.turn.down.left")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(pasteButtonTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(hex: "#0A84FF") ?? .accentColor)
+                )
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

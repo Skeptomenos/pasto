@@ -238,11 +238,25 @@ struct PasteStackView: View {
                     targetApp: targetAppProvider()
                 )
             } label: {
-                Label("Paste Next", systemImage: "arrow.down.doc.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.doc.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Paste Next")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            stackManager.items.isEmpty
+                                ? Color.secondary.opacity(0.35)
+                                : (Color(hex: "#0A84FF") ?? .accentColor)
+                        )
+                )
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .disabled(stackManager.items.isEmpty)
 
             Button {

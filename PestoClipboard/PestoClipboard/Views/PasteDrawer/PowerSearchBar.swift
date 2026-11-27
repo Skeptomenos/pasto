@@ -6,6 +6,7 @@ import SwiftUI
 struct PowerSearchBar: View {
     @ObservedObject var viewModel: HistoryViewModel
     var onEscape: (() -> Void)? = nil
+    var onSubmit: (() -> Void)? = nil
 
     @FocusState private var isSearchFieldFocused: Bool
 
@@ -73,6 +74,9 @@ struct PowerSearchBar: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($isSearchFieldFocused)
+                .onSubmit {
+                    onSubmit?()
+                }
                 .onExitCommand {
                     viewModel.deactivateSearchAndClear()
                     onEscape?()

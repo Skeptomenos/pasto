@@ -1,5 +1,6 @@
-import SwiftUI
+import AppKit
 import Combine
+import SwiftUI
 
 struct HistoryView: View {
     enum FocusField {
@@ -8,16 +9,22 @@ struct HistoryView: View {
     }
 
     @StateObject private var viewModel: HistoryViewModel
+    @ObservedObject private var settings = SettingsManager.shared
     @FocusState private var focusedField: FocusField?
+    @Environment(\.colorScheme) private var colorScheme
 
     let onDismiss: () -> Void
     let onSettings: () -> Void
+    var onResizeHeight: ((CGFloat) -> Void)?
+    var previousAppNameProvider: (() -> String?)?
 
     init(
         historyManager: ClipboardHistoryManager,
         clipboardMonitor: ClipboardMonitor,
         onDismiss: @escaping () -> Void,
-        onSettings: @escaping () -> Void
+        onSettings: @escaping () -> Void,
+        onResizeHeight: ((CGFloat) -> Void)? = nil,
+        previousAppNameProvider: (() -> String?)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: HistoryViewModel(
             historyManager: historyManager,
@@ -25,58 +32,101 @@ struct HistoryView: View {
         ))
         self.onDismiss = onDismiss
         self.onSettings = onSettings
+        self.onResizeHeight = onResizeHeight
+        self.previousAppNameProvider = previousAppNameProvider
     }
 
     private var isSearchFocused: Bool {
-        focusedField == .search
+        viewModel.isSearchActive || focusedField == .search
+    }
+
+    private var isEffectiveCompactMode: Bool {
+        settings.compactMode || settings.drawerHeight < Double(Constants.compactModeHeightThreshold)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HeaderView(itemCount: viewModel.filteredItems.count)
-
-            SearchBar(
-                text: $viewModel.searchText,
-                focusBinding: $focusedField,
-                focusValue: FocusField.search
+            TopBarView(
+                viewModel: viewModel,
+                onSettings: onSettings,
+                onResizeHeight: onResizeHeight,
+                onSubmitSearch: {
+                    viewModel.pasteSelectedItem(
+                        asPlainText: settings.plainTextMode,
+                        onDismiss: onDismiss
+                    )
+                }
             )
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
 
-            Divider()
-
-            historyContent
-
-            Divider()
-
-            ToolbarView(
-                plainTextMode: $viewModel.settings.plainTextMode,
-                showStarredOnly: $viewModel.showStarredOnly,
-                isPaused: $viewModel.clipboardMonitor.isPaused,
-                onDelete: { viewModel.deleteSelectedItem() },
-                onSettings: onSettings
+            CardCarouselView(
+                viewModel: viewModel,
+                isCompact: isEffectiveCompactMode,
+                onDismiss: onDismiss
             )
         }
-        .frame(minWidth: 280, minHeight: 300)
-        .background(backgroundStyle)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .frame(minWidth: 320, minHeight: Constants.minDrawerHeight)
+        .background(drawerBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(drawerBorderGradient, lineWidth: 1)
+        }
         .focusable()
         .focusEffectDisabled()
         .focused($focusedField, equals: .list)
+        .onAppear {
+            bindQuickLook()
+            if focusedField == nil {
+                focusedField = .list
+            }
+        }
         .onReceive(AppEventBus.shared.publisher(for: .showHistoryPanel)) {
-            focusedField = .list
-            viewModel.onPanelShow()
+            if !viewModel.isSearchActive {
+                focusedField = .list
+            }
+            viewModel.onPanelShow(previousAppName: previousAppNameProvider?())
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .hideHistoryPanel)) {
+            QuickLookWindowController.shared.close()
         }
         .onReceive(AppEventBus.shared.publisher(for: .deleteSelectedItem)) {
             guard !isSearchFocused else { return }
             viewModel.deleteSelectedItem()
         }
+        .onReceive(AppEventBus.shared.publisher(for: .cycleNextPinboard)) {
+            viewModel.selectNextPinboard()
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .cyclePreviousPinboard)) {
+            viewModel.selectPreviousPinboard()
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .toggleQuickLook)) {
+            viewModel.toggleQuickLookForSelected()
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .focusSearch)) {
+            viewModel.activateSearch()
+            focusedField = .search
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .openNewTextItem)) {
+            viewModel.isCreatingNewItem = true
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .renameSelectedItem)) {
+            viewModel.triggerRenameForSelected()
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .editSelectedItem)) {
+            viewModel.triggerEditForSelected()
+        }
         .historyKeyboardHandlers(
             viewModel: viewModel,
             focusedField: $focusedField,
             isSearchFocused: isSearchFocused,
-            onDismiss: onDismiss
+            onDismiss: onDismiss,
+            onSettings: onSettings
         )
+        .onChange(of: viewModel.isSearchActive) { _, active in
+            if !active {
+                focusedField = .list
+            }
+        }
         .onChange(of: viewModel.itemToEdit) { _, newItem in
             if let item = newItem {
                 EditWindowController.shared.showEditWindow(
@@ -84,6 +134,24 @@ struct HistoryView: View {
                     historyManager: viewModel.historyManager
                 )
                 viewModel.itemToEdit = nil
+            }
+        }
+        .onChange(of: viewModel.itemToRename) { _, newItem in
+            if let item = newItem {
+                ItemModalsController.shared.showRenameWindow(
+                    for: item,
+                    historyManager: viewModel.historyManager
+                )
+                viewModel.itemToRename = nil
+            }
+        }
+        .onChange(of: viewModel.isCreatingNewItem) { _, creating in
+            if creating {
+                ItemModalsController.shared.showNewTextItemWindow(
+                    historyManager: viewModel.historyManager,
+                    defaultPinboard: viewModel.selectedPinboard
+                )
+                viewModel.isCreatingNewItem = false
             }
         }
         .alert(
@@ -97,38 +165,38 @@ struct HistoryView: View {
         }
     }
 
-    // MARK: - Subviews
+    // MARK: - Helpers
 
-    @ViewBuilder
-    private var historyContent: some View {
-        if viewModel.filteredItems.isEmpty {
-            emptyStateView
-        } else {
-            HistoryListView(
-                viewModel: viewModel,
-                isSearchFocused: isSearchFocused,
-                onDismiss: onDismiss
-            )
+    private func bindQuickLook() {
+        QuickLookWindowController.shared.bind(to: viewModel) { item, asPlainText in
+            viewModel.pasteItem(item, asPlainText: asPlainText, onDismiss: onDismiss)
         }
     }
 
     @ViewBuilder
-    private var emptyStateView: some View {
-        if !viewModel.searchText.isEmpty {
-            SearchEmptyStateView(query: viewModel.searchText)
-        } else if viewModel.showStarredOnly {
-            StarredEmptyStateView()
+    private var drawerBackground: some View {
+        if settings.useTransparentBackground {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                (colorScheme == .dark
+                    ? Color(red: 0.09, green: 0.095, blue: 0.115).opacity(0.55)
+                    : Color(red: 0.96, green: 0.955, blue: 0.945).opacity(0.62))
+            }
         } else {
-            EmptyStateView()
+            colorScheme == .dark
+                ? Color(red: 0.11, green: 0.115, blue: 0.13)
+                : Color(nsColor: .windowBackgroundColor)
         }
     }
 
-    private var backgroundStyle: AnyShapeStyle {
-        if viewModel.settings.useTransparentBackground {
-            AnyShapeStyle(.regularMaterial)
-        } else {
-            AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
-        }
+    private var drawerBorderGradient: LinearGradient {
+        LinearGradient(
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(0.22), Color.white.opacity(0.08)]
+                : [Color.white.opacity(0.85), Color.black.opacity(0.10)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     private var errorAlertBinding: Binding<Bool> {
@@ -142,7 +210,7 @@ struct HistoryView: View {
 // MARK: - Preview
 
 #Preview {
-    let historyManager = ClipboardHistoryManager()
+    let historyManager = ClipboardHistoryManager(persistenceController: PersistenceController(inMemory: true))
     let clipboardMonitor = ClipboardMonitor(historyManager: historyManager)
     return HistoryView(
         historyManager: historyManager,
@@ -150,4 +218,5 @@ struct HistoryView: View {
         onDismiss: {},
         onSettings: {}
     )
+    .frame(width: 1100, height: 306)
 }

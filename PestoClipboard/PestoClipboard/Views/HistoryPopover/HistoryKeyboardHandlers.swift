@@ -1,27 +1,51 @@
 import SwiftUI
 
-// MARK: - Keyboard Handlers Extension
+// MARK: - Paste Keyboard Handlers Extension
 
 extension View {
     func historyKeyboardHandlers(
         viewModel: HistoryViewModel,
         focusedField: FocusState<HistoryView.FocusField?>.Binding,
         isSearchFocused: Bool,
-        onDismiss: @escaping () -> Void
+        onDismiss: @escaping () -> Void,
+        onSettings: @escaping () -> Void = {}
     ) -> some View {
-        // Defers execution to avoid "publishing during view update" warnings
         func deferred(_ action: @escaping () -> Void) {
             DispatchQueue.main.async(execute: action)
         }
 
         return self
+            // Horizontal carousel navigation & Cmd+Arrow pinboard switching
+            .onKeyPress(keys: [.leftArrow]) { press in
+                if press.modifiers.contains(.command) {
+                    deferred { viewModel.selectPreviousPinboard() }
+                    return .handled
+                }
+                guard !isSearchFocused else { return .ignored }
+                deferred {
+                    focusedField.wrappedValue = .list
+                    viewModel.moveSelection(by: -1)
+                }
+                return .handled
+            }
+            .onKeyPress(keys: [.rightArrow]) { press in
+                if press.modifiers.contains(.command) {
+                    deferred { viewModel.selectNextPinboard() }
+                    return .handled
+                }
+                guard !isSearchFocused else { return .ignored }
+                deferred {
+                    focusedField.wrappedValue = .list
+                    viewModel.moveSelection(by: 1)
+                }
+                return .handled
+            }
+            // Up/Down jumps cleanly between Power Search and the Card Carousel
             .onKeyPress(.upArrow) {
                 deferred {
-                    if viewModel.selectedIndex == 0 {
-                        focusedField.wrappedValue = .search
-                    } else {
-                        focusedField.wrappedValue = .list
-                        viewModel.moveSelection(by: -1)
+                    if !viewModel.isSearchActive {
+                        viewModel.activateSearch()
+                        AppEventBus.shared.focusSearch()
                     }
                 }
                 return .handled
@@ -29,23 +53,47 @@ extension View {
             .onKeyPress(.downArrow) {
                 deferred {
                     if isSearchFocused {
+                        viewModel.isSearchActive = false
                         focusedField.wrappedValue = .list
-                        viewModel.selectedIndex = 0
+                        if viewModel.selectedIndex < 0 {
+                            viewModel.selectedIndex = 0
+                        }
                     } else {
                         viewModel.moveSelection(by: 1)
                     }
                 }
                 return .handled
             }
-            .onKeyPress(.return) {
+            // Tab / Shift+Tab cycles Pinboards
+            .onKeyPress(keys: [.tab]) { press in
+                guard !isSearchFocused else { return .ignored }
+                deferred {
+                    if press.modifiers.contains(.shift) {
+                        viewModel.selectPreviousPinboard()
+                    } else {
+                        viewModel.selectNextPinboard()
+                    }
+                }
+                return .handled
+            }
+            // Return pastes (Shift+Return pastes as Plain Text)
+            .onKeyPress(keys: [.return]) { press in
+                let plain = press.modifiers.contains(.shift) || viewModel.settings.plainTextMode
                 deferred {
                     viewModel.pasteSelectedItem(
-                        asPlainText: viewModel.settings.plainTextMode,
+                        asPlainText: plain,
                         onDismiss: onDismiss
                     )
                 }
                 return .handled
             }
+            // Space toggles Quick Look rich preview
+            .onKeyPress(.space) {
+                guard !isSearchFocused else { return .ignored }
+                deferred { viewModel.toggleQuickLookForSelected() }
+                return .handled
+            }
+            // Delete / Forward Delete
             .onKeyPress(.delete) {
                 guard !isSearchFocused else { return .ignored }
                 deferred { viewModel.deleteSelectedItem() }
@@ -56,28 +104,146 @@ extension View {
                 deferred { viewModel.deleteSelectedItem() }
                 return .handled
             }
+            // Layered Escape: Quick Look -> Power Search -> Dismiss Drawer
             .onKeyPress(.escape) {
-                deferred { onDismiss() }
+                deferred {
+                    if viewModel.itemToPreview != nil {
+                        viewModel.itemToPreview = nil
+                    } else if viewModel.isSearchActive || !viewModel.searchText.isEmpty {
+                        viewModel.deactivateSearchAndClear()
+                        focusedField.wrappedValue = .list
+                    } else {
+                        onDismiss()
+                    }
+                }
                 return .handled
             }
-            .onKeyPress(keys: ["f"]) { press in
+            // Cmd+[ and Cmd+] switch Pinboards
+            .onKeyPress(keys: ["[", "]"]) { press in
                 guard press.modifiers.contains(.command) else { return .ignored }
-                deferred { focusedField.wrappedValue = .search }
+                let ch = press.characters
+                deferred {
+                    if ch == "[" {
+                        viewModel.selectPreviousPinboard()
+                    } else {
+                        viewModel.selectNextPinboard()
+                    }
+                }
                 return .handled
             }
+            // Cmd+F or '/' activates Power Search
+            .onKeyPress(keys: ["f", "/"]) { press in
+                let ch = press.characters.lowercased()
+                if ch == "f" {
+                    guard press.modifiers.contains(.command) else {
+                        return handleTypeToSearch(press: press, viewModel: viewModel, isSearchFocused: isSearchFocused)
+                    }
+                } else if isSearchFocused {
+                    return .ignored
+                }
+                deferred {
+                    viewModel.activateSearch()
+                    AppEventBus.shared.focusSearch()
+                }
+                return .handled
+            }
+            // Cmd+C (Copy without pasting / Cmd+Shift+C Add to Paste Stack)
+            .onKeyPress(keys: ["c"]) { press in
+                if press.modifiers.contains(.command) {
+                    if press.modifiers.contains(.shift) {
+                        deferred {
+                            if let selected = viewModel.selectedItem {
+                                viewModel.addToPasteStack(selected)
+                            } else {
+                                AppEventBus.shared.togglePasteStack()
+                            }
+                        }
+                        return .handled
+                    }
+                    guard !isSearchFocused else { return .ignored }
+                    deferred {
+                        if let selected = viewModel.selectedItem {
+                            viewModel.copyToClipboard(selected)
+                        }
+                    }
+                    return .handled
+                }
+                return handleTypeToSearch(press: press, viewModel: viewModel, isSearchFocused: isSearchFocused)
+            }
+            // Cmd+E Edit, Cmd+R Rename, Cmd+N New Item, Cmd+P Pin, Cmd+, Settings
+            .onKeyPress(keys: ["e", "r", "n", "p", ","]) { press in
+                if press.modifiers.contains(.command) {
+                    let ch = press.characters.lowercased()
+                    deferred {
+                        switch ch {
+                        case "e":
+                            viewModel.triggerEditForSelected()
+                        case "r":
+                            viewModel.triggerRenameForSelected()
+                        case "n":
+                            viewModel.isCreatingNewItem = true
+                        case "p":
+                            if let selected = viewModel.selectedItem {
+                                if let firstBoard = viewModel.selectedPinboard ?? viewModel.pinboards.first {
+                                    viewModel.historyManager.toggleItem(selected, in: firstBoard)
+                                } else {
+                                    viewModel.historyManager.togglePin(selected)
+                                }
+                            }
+                        case ",":
+                            onSettings()
+                        default:
+                            break
+                        }
+                    }
+                    return .handled
+                }
+                return handleTypeToSearch(press: press, viewModel: viewModel, isSearchFocused: isSearchFocused)
+            }
+            // Cmd+1..9 (anywhere) & 1..9 (when carousel focused) Quick Paste
             .onKeyPress(keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"]) { press in
-                guard !isSearchFocused else { return .ignored }
+                let hasCmd = press.modifiers.contains(.command)
+                guard hasCmd || !isSearchFocused else { return .ignored }
                 let characters = press.characters
+                let plain = press.modifiers.contains(.shift) || viewModel.settings.plainTextMode
                 deferred {
                     if let number = Int(String(characters)), number >= 1, number <= 9 {
                         viewModel.pasteItemAtIndex(
                             number - 1,
-                            asPlainText: viewModel.settings.plainTextMode,
+                            asPlainText: plain,
                             onDismiss: onDismiss
                         )
                     }
                 }
                 return .handled
             }
+            // Instant Paste-style Type-to-Search for any remaining printable letters
+            .onKeyPress(phases: .down) { press in
+                handleTypeToSearch(press: press, viewModel: viewModel, isSearchFocused: isSearchFocused)
+            }
+    }
+
+    private func handleTypeToSearch(
+        press: KeyPress,
+        viewModel: HistoryViewModel,
+        isSearchFocused: Bool
+    ) -> KeyPress.Result {
+        guard !isSearchFocused else { return .ignored }
+        let disallowedModifiers: EventModifiers = [.command, .control, .option]
+        guard press.modifiers.intersection(disallowedModifiers).isEmpty else { return .ignored }
+
+        let chars = press.characters
+        guard chars.count == 1,
+              let scalar = chars.unicodeScalars.first,
+              CharacterSet.letters.contains(scalar) else {
+            return .ignored
+        }
+
+        DispatchQueue.main.async {
+            viewModel.searchText = chars
+            viewModel.activateSearch()
+            AppEventBus.shared.focusSearch()
+        }
+        return .handled
     }
 }

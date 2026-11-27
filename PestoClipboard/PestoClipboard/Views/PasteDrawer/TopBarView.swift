@@ -9,6 +9,7 @@ struct TopBarView: View {
     var onSettings: () -> Void
     var onResizeHeight: ((CGFloat) -> Void)? = nil
     var onClearHistory: (() -> Void)? = nil
+    var onSubmitSearch: (() -> Void)? = nil
 
     @ObservedObject private var settings = SettingsManager.shared
     @ObservedObject private var pasteStack = PasteStackManager.shared
@@ -225,7 +226,7 @@ struct TopBarView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 10) {
-                PowerSearchBar(viewModel: viewModel)
+                PowerSearchBar(viewModel: viewModel, onSubmit: onSubmitSearch)
 
                 // Compact tab strip (clock icon + colored 10pt pinboard dots) matching card-2-media.png
                 compactTabStrip
@@ -466,7 +467,7 @@ private struct PinboardTabPill: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { isHovered = $0 }
-        .onDrop(of: [.plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: [.item, .plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
             handleDropProviders(providers, onto: pinboard, historyManager: viewModel.historyManager)
         }
         .contextMenu {
@@ -595,7 +596,7 @@ private struct CompactPinboardDotButton: View {
         .buttonStyle(.plain)
         .help(pinboard.name)
         .accessibilityLabel(pinboard.name)
-        .onDrop(of: [.plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: [.item, .plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
             handleDropProviders(providers, onto: pinboard, historyManager: viewModel.historyManager)
         }
     }
@@ -608,6 +609,13 @@ private func handleDropProviders(
     onto pinboard: Pinboard,
     historyManager: ClipboardHistoryManager
 ) -> Bool {
+    // Fast-path for in-app drags of any card type (Image, File, Rich Text, Link, Color)
+    if let draggedItem = PasteDragSession.draggedItem, !draggedItem.isDeleted {
+        historyManager.addItem(draggedItem, to: pinboard)
+        PasteDragSession.draggedItem = nil
+        return true
+    }
+
     guard let provider = providers.first(where: {
         $0.canLoadObject(ofClass: NSString.self)
             || $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
