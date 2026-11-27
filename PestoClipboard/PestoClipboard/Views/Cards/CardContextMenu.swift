@@ -1,0 +1,176 @@
+import AppKit
+import SwiftUI
+
+/// Paste-style right-click context menu for every clipboard card.
+struct CardContextMenu: View {
+    let item: ClipboardItem
+    let index: Int
+    @ObservedObject var viewModel: HistoryViewModel
+    let onDismiss: () -> Void
+
+    // MARK: - Capability Helpers
+
+    static func supportsPlainTextPaste(for item: ClipboardItem) -> Bool {
+        switch item.cardKind {
+        case .text, .code, .link, .color:
+            return true
+        case .image, .file:
+            return item.itemType == .text || item.itemType == .rtf
+        }
+    }
+
+    static func supportsEdit(for item: ClipboardItem) -> Bool {
+        item.itemType == .text || item.itemType == .rtf
+    }
+
+    static func canOpenLink(for item: ClipboardItem) -> Bool {
+        item.urlValue != nil
+    }
+
+    static func canRevealInFinder(for item: ClipboardItem) -> Bool {
+        item.itemType == .file && !(item.fileURLs?.isEmpty ?? true)
+    }
+
+    /// Renders a crisp colored circle swatch icon for Pinboard items inside native macOS menus.
+    static func pinboardDotImage(color: NSColor, diameter: CGFloat = 10) -> NSImage {
+        let size = NSSize(width: diameter, height: diameter)
+        let image = NSImage(size: size, flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    var body: some View {
+        // MARK: Paste & Copy
+
+        Button {
+            viewModel.pasteItemAtIndex(index, asPlainText: false, onDismiss: onDismiss)
+        } label: {
+            Label(viewModel.pasteActionTitle, systemImage: "doc.on.clipboard")
+        }
+
+        if Self.supportsPlainTextPaste(for: item) {
+            Button {
+                viewModel.pasteItemAtIndex(index, asPlainText: true, onDismiss: onDismiss)
+            } label: {
+                Label("Paste as Plain Text", systemImage: "text.alignleft")
+            }
+        }
+
+        Button {
+            viewModel.copyToClipboard(item)
+        } label: {
+            Label("Copy", systemImage: "doc.on.doc")
+        }
+
+        Divider()
+
+        // MARK: Edit, Rename & Paste Stack
+
+        if Self.supportsEdit(for: item) {
+            Button {
+                viewModel.itemToEdit = item
+            } label: {
+                Label("Edit...", systemImage: "pencil")
+            }
+        }
+
+        Button {
+            viewModel.itemToRename = item
+        } label: {
+            Label("Rename...", systemImage: "character.cursor.ibeam")
+        }
+
+        Button {
+            viewModel.addToPasteStack(item)
+        } label: {
+            Label("Add to Paste Stack", systemImage: "square.stack.3d.up")
+        }
+
+        Divider()
+
+        // MARK: Pin Submenu
+
+        Menu {
+            ForEach(viewModel.pinboards, id: \.id) { board in
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.historyManager.isItem(item, in: board) },
+                        set: { _ in viewModel.historyManager.toggleItem(item, in: board) }
+                    )
+                ) {
+                    Label {
+                        Text(board.name)
+                    } icon: {
+                        Image(nsImage: Self.pinboardDotImage(color: board.nsColor))
+                    }
+                }
+            }
+
+            if !viewModel.pinboards.isEmpty {
+                Divider()
+            }
+
+            Button {
+                viewModel.isCreatingPinboard = true
+            } label: {
+                Label("Create Pinboard...", systemImage: "plus")
+            }
+        } label: {
+            Label("Pin", systemImage: "pin")
+        }
+
+        Divider()
+
+        // MARK: Preview & External Actions
+
+        Button {
+            viewModel.itemToPreview = item
+        } label: {
+            Label("Quick Look", systemImage: "eye")
+        }
+
+        if let url = item.urlValue {
+            Button {
+                NSWorkspace.shared.open(url)
+            } label: {
+                Label("Open Link", systemImage: "safari")
+            }
+        }
+
+        if Self.canRevealInFinder(for: item), let urls = item.fileURLs {
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting(urls)
+            } label: {
+                Label("Reveal in Finder", systemImage: "folder")
+            }
+        }
+
+        Divider()
+
+        // MARK: Remove / Delete
+
+        if let activeBoard = viewModel.selectedPinboard {
+            Button {
+                viewModel.historyManager.removeItem(item, from: activeBoard)
+            } label: {
+                Label("Remove from \"\(activeBoard.name)\"", systemImage: "pin.slash")
+            }
+
+            Button(role: .destructive) {
+                viewModel.historyManager.deleteItem(item)
+            } label: {
+                Label("Delete Permanently", systemImage: "trash")
+            }
+        } else {
+            Button(role: .destructive) {
+                viewModel.historyManager.deleteItem(item)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+}
