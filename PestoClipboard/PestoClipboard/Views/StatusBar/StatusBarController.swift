@@ -5,6 +5,7 @@ import SwiftUI
 class StatusBarController {
     private var statusItem: NSStatusItem!
     private var panel: FloatingPanel!
+    private var miniPopover: NSPopover?
     private var eventMonitorManager: EventMonitorManager?
     private var historyManager: ClipboardHistoryManager
     private var clipboardMonitor: ClipboardMonitor
@@ -109,6 +110,8 @@ class StatusBarController {
 
         if event.type == .rightMouseUp {
             showMenu()
+        } else if SettingsManager.shared.menuBarClickOpensPopoverList {
+            toggleMiniPopover()
         } else {
             togglePopover()
         }
@@ -288,6 +291,7 @@ class StatusBarController {
     }
 
     func showPanel() {
+        closeMiniPopover()
         historyManager.fetchItems()
         panel.showPanel()
         AppEventBus.shared.showHistoryPanel()
@@ -295,6 +299,40 @@ class StatusBarController {
 
     func hidePanel() {
         panel.hidePanel()
+    }
+
+    func toggleMiniPopover() {
+        if let popover = miniPopover, popover.isShown {
+            closeMiniPopover()
+            return
+        }
+        hidePanel()
+        historyManager.fetchItems()
+
+        let popover = miniPopover ?? {
+            let p = NSPopover()
+            p.behavior = .transient
+            p.animates = true
+            let content = MenuBarPopoverView(
+                historyManager: historyManager,
+                clipboardMonitor: clipboardMonitor,
+                onDismiss: { [weak self] in self?.closeMiniPopover() },
+                onOpenDrawer: { [weak self] in self?.showPanel() },
+                onSettings: { [weak self] in self?.showPreferencesAction() }
+            )
+            p.contentSize = NSSize(width: 340, height: 440)
+            p.contentViewController = NSHostingController(rootView: content)
+            self.miniPopover = p
+            return p
+        }()
+
+        if let button = statusItem?.button {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
+
+    func closeMiniPopover() {
+        miniPopover?.performClose(nil)
     }
 
     deinit {

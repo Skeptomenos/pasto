@@ -42,6 +42,10 @@ public enum PastoCLIRunner {
             return PastoCLIResult(exitCode: 0, stdout: PastoCLIParser.helpText + "\n")
         case .version:
             return PastoCLIResult(exitCode: 0, stdout: PastoCLIParser.versionString + "\n")
+        case .mcp(let socketOverride):
+            let socketURL = socketOverride.map { URL(fileURLWithPath: $0) } ?? PastoSocketPaths.defaultSocketURL()
+            PastoMCPServer.runStdioLoop(socketURL: socketURL)
+            return PastoCLIResult(exitCode: 0)
         case .execute(
             let request,
             let jsonOutput,
@@ -58,6 +62,7 @@ public enum PastoCLIRunner {
                 // Omit bulky base64 blob from JSON metadata view
                 var cleanResponse = response
                 cleanResponse.rawImageBase64 = nil
+                cleanResponse.rawDataBase64 = nil
                 if let data = try? PastoIPCCodec.makeEncoder(pretty: true).encode(cleanResponse),
                    let str = String(data: data, encoding: .utf8) {
                     return PastoCLIResult(exitCode: response.ok ? 0 : 1, stdout: str + "\n")
@@ -126,6 +131,25 @@ public enum PastoCLIRunner {
         case .get:
             guard let item = response.item else {
                 return PastoCLIResult(exitCode: 1, stderr: "Error: Item not found\n")
+            }
+
+            if let rawBase64 = response.rawDataBase64, let utiData = Data(base64Encoded: rawBase64) {
+                if let outputPath {
+                    let expanded = (outputPath as NSString).expandingTildeInPath
+                    do {
+                        try utiData.write(to: URL(fileURLWithPath: expanded))
+                        return PastoCLIResult(
+                            exitCode: 0,
+                            stdout: "Saved \(response.rawDataUTI ?? "format") (\(utiData.count) bytes) to \(expanded)\n"
+                        )
+                    } catch {
+                        return PastoCLIResult(exitCode: 1, stderr: "Error writing \(expanded): \(error.localizedDescription)\n")
+                    }
+                }
+                if let utf8 = String(data: utiData, encoding: .utf8), stdoutIsTTY {
+                    return PastoCLIResult(exitCode: 0, stdout: utf8 + (utf8.hasSuffix("\n") ? "" : "\n"))
+                }
+                return PastoCLIResult(exitCode: 0, stdoutBinary: utiData)
             }
 
             if ocrOnly {
@@ -235,7 +259,7 @@ public enum PastoCLIRunner {
             ]
             return PastoCLIResult(exitCode: 0, stdout: lines.joined(separator: "\n") + "\n")
 
-        case .stackStatus, .stackPush, .stackPop, .stackClear, .stackReverse, .stackStart, .stackStop:
+        case .stackStatus, .stackPush, .stackPop, .stackPasteAll, .stackUndo, .stackClear, .stackReverse, .stackStart, .stackStop:
             var out = ""
             if let msg = response.message {
                 out += msg + "\n"

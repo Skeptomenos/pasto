@@ -27,7 +27,10 @@ class ClipboardItemDecorator: ObservableObject, Identifiable, Hashable {
 
     // Live mutable metadata read directly from the managed object
     var isPinned: Bool { item.isPinned }
-    var createdAt: Date { item.createdAt }
+    var createdAt: Date {
+        SettingsManager.shared.sortOrder == .recentlyUsed ? item.effectiveSortDate : item.createdAt
+    }
+    var capturedAt: Date { item.createdAt }
     var textContent: String? { item.textContent }
     var displayText: String { item.displayText }
     var previewText: String { item.previewText }

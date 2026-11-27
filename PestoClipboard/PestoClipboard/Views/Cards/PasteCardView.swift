@@ -104,6 +104,14 @@ struct PasteCardView: View {
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 
+    static func headerSubtitle(sourceAppName: String?, createdAt: Date, isCompact: Bool) -> String {
+        let timeText = isCompact ? createdAt.pasteCompactTimeString : createdAt.pasteRelativeTimeString
+        if let app = sourceAppName?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty {
+            return "\(app) · \(timeText)"
+        }
+        return timeText
+    }
+
     // MARK: - Card Header
 
     private var cardHeader: some View {
@@ -115,10 +123,17 @@ struct PasteCardView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                Text(isCompact ? decorator.createdAt.pasteCompactTimeString : decorator.createdAt.pasteRelativeTimeString)
-                    .font(.system(size: isCompact ? 10 : 11, weight: .regular))
-                    .foregroundStyle(headerForegroundColor.opacity(0.84))
-                    .lineLimit(1)
+                Text(
+                    Self.headerSubtitle(
+                        sourceAppName: decorator.sourceAppName,
+                        createdAt: decorator.createdAt,
+                        isCompact: isCompact
+                    )
+                )
+                .font(.system(size: isCompact ? 10 : 11, weight: .regular))
+                .foregroundStyle(headerForegroundColor.opacity(0.84))
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
 
             Spacer(minLength: 4)

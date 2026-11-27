@@ -168,6 +168,7 @@ struct PersistenceController {
         let searchableTextAttr = makeAttribute(name: "searchableText", type: .stringAttributeType)
         let imageWidthAttr = makeAttribute(name: "imageWidth", type: .integer32AttributeType, isOptional: false, defaultValue: 0)
         let imageHeightAttr = makeAttribute(name: "imageHeight", type: .integer32AttributeType, isOptional: false, defaultValue: 0)
+        let lastUsedAtAttr = makeAttribute(name: "lastUsedAt", type: .dateAttributeType)
 
         // ClipboardItemContent attributes
         let contentTypeAttr = makeAttribute(name: "type", type: .stringAttributeType, isOptional: false)
@@ -246,6 +247,7 @@ struct PersistenceController {
             searchableTextAttr,
             imageWidthAttr,
             imageHeightAttr,
+            lastUsedAtAttr,
             contentsRelationship,
             itemPinboardsRel
         ]

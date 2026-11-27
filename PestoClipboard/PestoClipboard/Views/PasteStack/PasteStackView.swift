@@ -259,18 +259,44 @@ struct PasteStackView: View {
             .buttonStyle(.plain)
             .disabled(stackManager.items.isEmpty)
 
-            Button {
+            Menu {
+                ForEach(PasteStackJoinSeparator.allCases) { sep in
+                    Button {
+                        stackManager.pasteAllJoined(
+                            mode: sep,
+                            asPlainText: settings.plainTextMode,
+                            targetApp: targetAppProvider()
+                        )
+                    } label: {
+                        Text(sep.displayName)
+                    }
+                }
+            } label: {
+                Text("Paste All")
+                    .font(.system(size: 12, weight: .medium))
+            } primaryAction: {
                 stackManager.pasteAll(
                     asPlainText: settings.plainTextMode,
                     targetApp: targetAppProvider()
                 )
-            } label: {
-                Text("Paste All")
-                    .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(.bordered)
             .controlSize(.small)
+            .fixedSize()
             .disabled(stackManager.items.isEmpty)
+
+            if stackManager.canUndo {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        stackManager.undo()
+                    }
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(String(localized: "Undo Last Removal or Paste"))
+            }
 
             Spacer()
 

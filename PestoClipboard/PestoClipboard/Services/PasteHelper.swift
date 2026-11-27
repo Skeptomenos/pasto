@@ -22,7 +22,11 @@ struct PasteHelper {
                 // Strip formatting and paste as plain text only
                 pasteboard.setString(item.textContent ?? "", forType: .string)
             } else {
-                // Preserve RTF formatting if available
+                // Preserve HTML & RTF formatting if available
+                if let htmlEntry = item.contents?.first(where: { $0.type == NSPasteboard.PasteboardType.html.rawValue }),
+                   let htmlData = htmlEntry.value {
+                    pasteboard.setData(htmlData, forType: .html)
+                }
                 if let rtfData = item.rtfData {
                     pasteboard.setData(rtfData, forType: .rtf)
                 }
@@ -46,6 +50,25 @@ struct PasteHelper {
 
         // Add Pesto marker so ClipboardMonitor ignores this paste
         addPestoMarker(to: pasteboard)
+    }
+
+    /// Writes a single specific UTI representation from an item onto the pasteboard (with Pasto self-marker).
+    @discardableResult
+    static func writeSpecificFormat(
+        uti: String,
+        from item: ClipboardItem,
+        to pasteboard: NSPasteboard
+    ) -> Bool {
+        guard let resolved = item.rawData(forUTI: uti) else { return false }
+        pasteboard.clearContents()
+        let pbType = NSPasteboard.PasteboardType(resolved.uti)
+        if pbType == .string, let str = String(data: resolved.data, encoding: .utf8) {
+            pasteboard.setString(str, forType: .string)
+        } else {
+            pasteboard.setData(resolved.data, forType: pbType)
+        }
+        addPestoMarker(to: pasteboard)
+        return true
     }
 
     /// Replaces the pasteboard contents with plain text only, stripping all formatting.

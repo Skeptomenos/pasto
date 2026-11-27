@@ -31,9 +31,94 @@ public class ClipboardItem: NSManagedObject, Identifiable {
     @NSManaged public var searchableText: String?
     @NSManaged public var imageWidth: Int32
     @NSManaged public var imageHeight: Int32
+    @NSManaged public var lastUsedAt: Date?
     @NSManaged public var pinboards: Set<Pinboard>?
 
     // MARK: - Computed Properties
+
+    var effectiveSortDate: Date {
+        lastUsedAt ?? createdAt
+    }
+
+    struct FormatBadge: Identifiable, Equatable {
+        var id: String { uti }
+        let uti: String
+        let label: String
+        let byteCount: Int
+    }
+
+    /// Surfaces all stored rich/vector/image/text formats inside `ClipboardItemContent` and primary attributes.
+    var availableFormatBadges: [FormatBadge] {
+        var badges: [FormatBadge] = []
+        var seenLabels = Set<String>()
+
+        func appendBadge(uti: String, label: String, bytes: Int) {
+            guard bytes > 0, seenLabels.insert(label).inserted else { return }
+            badges.append(FormatBadge(uti: uti, label: label, byteCount: bytes))
+        }
+
+        let sortedContents = (contents ?? []).sorted { $0.order < $1.order }
+        for entry in sortedContents {
+            guard let data = entry.value, !data.isEmpty else { continue }
+            appendBadge(
+                uti: entry.type,
+                label: Self.shortFormatLabel(forUTI: entry.type),
+                bytes: data.count
+            )
+        }
+
+        if let rtf = rtfData, !rtf.isEmpty {
+            appendBadge(uti: NSPasteboard.PasteboardType.rtf.rawValue, label: "RTF", bytes: rtf.count)
+        }
+        if let text = textContent, !text.isEmpty {
+            appendBadge(uti: NSPasteboard.PasteboardType.string.rawValue, label: "TXT", bytes: text.utf8.count)
+        }
+        if itemType == .image, badges.isEmpty, let img = imageData, !img.isEmpty {
+            appendBadge(uti: NSPasteboard.PasteboardType.png.rawValue, label: "PNG", bytes: img.count)
+        }
+
+        return badges
+    }
+
+    static func shortFormatLabel(forUTI uti: String) -> String {
+        let lower = uti.lowercased()
+        if lower.contains("png") { return "PNG" }
+        if lower.contains("tiff") { return "TIFF" }
+        if lower.contains("pdf") { return "PDF" }
+        if lower.contains("illustrator") || lower.hasSuffix(".ai") { return "AI" }
+        if lower.contains("affinitydesigner") { return "AFDESIGN" }
+        if lower.contains("affinityphoto") { return "AFPHOTO" }
+        if lower.contains("affinitypublisher") || lower.contains("seriflabs") { return "AFFINITY" }
+        if lower.contains("heic") { return "HEIC" }
+        if lower.contains("jpeg") || lower.contains("jpg") { return "JPEG" }
+        if lower.contains("html") { return "HTML" }
+        if lower.contains("rtfd") { return "RTFD" }
+        if lower.contains("rtf") { return "RTF" }
+        if lower.contains("utf8") || lower.contains("plain-text") || lower.contains("string") { return "TXT" }
+        return uti.components(separatedBy: ".").last?.uppercased() ?? "DATA"
+    }
+
+    func rawData(forUTI requestedUTI: String) -> (uti: String, data: Data)? {
+        let needle = requestedUTI.lowercased()
+        if let match = (contents ?? []).first(where: {
+            $0.type.lowercased() == needle || Self.shortFormatLabel(forUTI: $0.type).lowercased() == needle
+        }), let val = match.value {
+            return (match.type, val)
+        }
+        if (needle == "rtf" || needle == NSPasteboard.PasteboardType.rtf.rawValue.lowercased()),
+           let rtf = rtfData {
+            return (NSPasteboard.PasteboardType.rtf.rawValue, rtf)
+        }
+        if (needle == "txt" || needle == "text" || needle == NSPasteboard.PasteboardType.string.rawValue.lowercased()),
+           let txt = textContent?.data(using: .utf8) {
+            return (NSPasteboard.PasteboardType.string.rawValue, txt)
+        }
+        if (needle == "png" || needle == NSPasteboard.PasteboardType.png.rawValue.lowercased()),
+           let img = imageData {
+            return (NSPasteboard.PasteboardType.png.rawValue, img)
+        }
+        return nil
+    }
 
     var itemType: ClipboardItemType {
         ClipboardItemType(rawValue: contentType) ?? .text
@@ -185,8 +270,10 @@ public class ClipboardItem: NSManagedObject, Identifiable {
         sourceApp: SourceAppInfo? = nil
     ) -> ClipboardItem {
         let item = ClipboardItem(context: context)
+        let now = Date()
         item.id = UUID()
-        item.createdAt = Date()
+        item.createdAt = now
+        item.lastUsedAt = now
         item.contentType = type.rawValue
         item.contentHash = contentHash
         item.textContent = textContent

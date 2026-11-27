@@ -113,6 +113,7 @@ struct QuickLookPreviewView: View {
 
     @State private var copiedBadgeText: String?
     @State private var isRunningOCR = false
+    @State private var showOCRTranscript = false
     @State private var ocrStatusMessage: String?
     @State private var fileThumbnail: NSImage?
     @State private var loadedFileURL: URL?
@@ -180,6 +181,7 @@ struct QuickLookPreviewView: View {
         .task(id: item.id) {
             ocrStatusMessage = nil
             copiedBadgeText = nil
+            showOCRTranscript = false
             await loadFileThumbnailIfNeeded()
         }
     }
@@ -232,6 +234,28 @@ struct QuickLookPreviewView: View {
             }
 
             Spacer(minLength: 8)
+
+            if !item.availableFormatBadges.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(item.availableFormatBadges.prefix(4)) { badge in
+                        Button {
+                            if PasteHelper.writeSpecificFormat(uti: badge.uti, from: item, to: NSPasteboard.general) {
+                                flashCopiedBadge("\(badge.label) Copied!")
+                            }
+                        } label: {
+                            Text(badge.label)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(headerPrimaryText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(headerPrefersLightText ? 0.22 : 0.10))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Click to copy \(badge.label) (\(badge.uti))")
+                    }
+                }
+            }
 
             if !item.sortedPinboards.isEmpty {
                 HStack(spacing: 4) {
@@ -349,7 +373,25 @@ struct QuickLookPreviewView: View {
             ZStack {
                 (colorScheme == .dark ? Color.black.opacity(0.25) : Color.black.opacity(0.04))
 
-                if let image = item.fullImage ?? item.thumbnailImage {
+                if showOCRTranscript {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label("Selectable Vision OCR Transcript", systemImage: "text.viewfinder")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            Text(item.ocrText ?? String(localized: "No text detected in this image."))
+                                .font(.system(size: 13))
+                                .lineSpacing(4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(16)
+                    }
+                    .background(colorScheme == .dark ? Color(red: 0.12, green: 0.13, blue: 0.16) : Color.white)
+                } else if let image = item.fullImage ?? item.thumbnailImage {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -399,6 +441,16 @@ struct QuickLookPreviewView: View {
                 }
 
                 Button {
+                    toggleSelectableOCRTranscript()
+                } label: {
+                    Label(showOCRTranscript ? "Show Image" : "Select Text", systemImage: showOCRTranscript ? "photo" : "character.textbox")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isRunningOCR || item.imageData == nil)
+
+                Button {
                     copyTextFromImage()
                 } label: {
                     HStack(spacing: 5) {
@@ -408,7 +460,7 @@ struct QuickLookPreviewView: View {
                         } else {
                             Image(systemName: "text.viewfinder")
                         }
-                        Text("Copy Text from Image")
+                        Text("Copy Text")
                     }
                     .font(.system(size: 11.5, weight: .medium))
                 }
@@ -798,6 +850,29 @@ struct QuickLookPreviewView: View {
         }
     }
 
+    private func toggleSelectableOCRTranscript() {
+        if showOCRTranscript {
+            showOCRTranscript = false
+            return
+        }
+
+        guard let imageData = item.imageData else { return }
+        let itemID = item.id
+        isRunningOCR = true
+
+        Task {
+            let accurateText = await Task.detached(priority: .userInitiated) {
+                MetadataEnrichmentService.recognizeText(in: imageData, accurate: true)
+            }.value
+
+            isRunningOCR = false
+            if let accurateText, !accurateText.isEmpty {
+                historyManager.applyOCRText(toItemWithID: itemID, ocrText: accurateText)
+            }
+            showOCRTranscript = true
+        }
+    }
+
     private func copyTextFromImage() {
         if let existingOCR = item.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !existingOCR.isEmpty {
             PasteHelper.writePlainText(existingOCR, to: NSPasteboard.general)
@@ -811,7 +886,7 @@ struct QuickLookPreviewView: View {
 
         Task {
             let recognized = await Task.detached(priority: .userInitiated) {
-                MetadataEnrichmentService.recognizeText(in: imageData)
+                MetadataEnrichmentService.recognizeText(in: imageData, accurate: true)
             }.value
 
             isRunningOCR = false

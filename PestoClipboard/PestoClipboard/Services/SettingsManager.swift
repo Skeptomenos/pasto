@@ -66,6 +66,14 @@ class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(cyclePinboardsOnRepeatShortcut, forKey: "cyclePinboardsOnRepeatShortcut") }
     }
 
+    @Published var menuBarClickOpensPopoverList: Bool {
+        didSet { UserDefaults.standard.set(menuBarClickOpensPopoverList, forKey: "menuBarClickOpensPopoverList") }
+    }
+
+    @Published var plainTextPasteShortcutEnabled: Bool {
+        didSet { UserDefaults.standard.set(plainTextPasteShortcutEnabled, forKey: "plainTextPasteShortcutEnabled") }
+    }
+
     // MARK: - Storage Settings
 
     @Published var captureText: Bool {
@@ -178,6 +186,8 @@ class SettingsManager: ObservableObject {
         self.showDuringScreenSharing = UserDefaults.standard.object(forKey: "showDuringScreenSharing") as? Bool ?? true
         self.soundEffectsEnabled = UserDefaults.standard.object(forKey: "soundEffectsEnabled") as? Bool ?? false
         self.cyclePinboardsOnRepeatShortcut = UserDefaults.standard.object(forKey: "cyclePinboardsOnRepeatShortcut") as? Bool ?? false
+        self.menuBarClickOpensPopoverList = UserDefaults.standard.object(forKey: "menuBarClickOpensPopoverList") as? Bool ?? false
+        self.plainTextPasteShortcutEnabled = UserDefaults.standard.object(forKey: "plainTextPasteShortcutEnabled") as? Bool ?? false
 
         self.captureText = UserDefaults.standard.object(forKey: "captureText") as? Bool ?? true
         self.captureImages = UserDefaults.standard.object(forKey: "captureImages") as? Bool ?? true

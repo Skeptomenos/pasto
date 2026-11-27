@@ -129,6 +129,65 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .openPasteStack) {
             PasteStackPanelController.shared.toggle()
         }
+        KeyboardShortcuts.onKeyDown(for: .pastePlainText) { [weak self] in
+            self?.performGlobalPlainTextPaste()
+        }
+
+        // Only hold the OS-level Carbon shortcut when the optional feature is enabled
+        syncPlainTextShortcutRegistration(enabled: SettingsManager.shared.plainTextPasteShortcutEnabled)
+        SettingsManager.shared.$plainTextPasteShortcutEnabled
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                self?.syncPlainTextShortcutRegistration(enabled: enabled)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func syncPlainTextShortcutRegistration(enabled: Bool) {
+        if enabled {
+            KeyboardShortcuts.enable(.pastePlainText)
+        } else {
+            KeyboardShortcuts.disable(.pastePlainText)
+        }
+    }
+
+    func performGlobalPlainTextPaste() {
+        guard SettingsManager.shared.plainTextPasteShortcutEnabled else { return }
+
+        let pasteboard = NSPasteboard.general
+        let rawText = pasteboard.string(forType: .string)
+            ?? historyManager?.items.first?.displayText
+        guard let text = rawText, !text.isEmpty else { return }
+
+        PasteHelper.writePlainText(text, to: pasteboard)
+        statusBarController?.closeMiniPopover()
+        statusBarController?.hidePanel()
+
+        if SettingsManager.shared.soundEffectsEnabled {
+            NSSound(named: "Pop")?.play()
+        }
+
+        guard AccessibilityHelper.hasPermission else { return }
+        if let targetApp = statusBarController?.targetApplication, NSApp.isActive {
+            targetApp.activate(options: .activateIgnoringOtherApps)
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + Constants.pasteSimulationDelay) {
+            let cmdFlag = CGEventFlags(rawValue: UInt64(CGEventFlags.maskCommand.rawValue) | 0x000008)
+            let source = CGEventSource(stateID: .combinedSessionState)
+            source?.setLocalEventsFilterDuringSuppressionState(
+                [.permitLocalMouseEvents, .permitSystemDefinedEvents],
+                state: .eventSuppressionStateSuppressionInterval
+            )
+            let keyDown = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: true)
+            let keyUp = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: false)
+            keyDown?.flags = cmdFlag
+            keyUp?.flags = cmdFlag
+            keyDown?.post(tap: .cgSessionEventTap)
+            keyUp?.post(tap: .cgSessionEventTap)
+        }
     }
 
     private func setupPasteStackBindings() {
@@ -321,4 +380,5 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 extension KeyboardShortcuts.Name {
     static let openHistory = Self("openHistory", default: .init(.v, modifiers: [.command, .shift]))
     static let openPasteStack = Self("openPasteStack", default: .init(.c, modifiers: [.command, .shift]))
+    static let pastePlainText = Self("pastePlainText", default: .init(.v, modifiers: [.command, .shift, .option]))
 }

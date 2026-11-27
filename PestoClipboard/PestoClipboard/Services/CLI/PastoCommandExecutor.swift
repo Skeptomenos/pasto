@@ -97,6 +97,14 @@ final class PastoCommandExecutor {
             return handleStackPush(request)
         case .stackPop:
             return handleStackPop(request)
+        case .stackPasteAll:
+            return handleStackPasteAll(request)
+        case .stackUndo:
+            guard pasteStackManager.canUndo else {
+                return .failure("Nothing to undo in Paste Stack")
+            }
+            pasteStackManager.undo()
+            return PastoIPCResponse(ok: true, message: "Restored last Paste Stack item", stack: makeStackDTO())
         case .stackClear:
             pasteStackManager.clear()
             return PastoIPCResponse(ok: true, message: "Cleared Paste Stack", stack: makeStackDTO())
@@ -206,6 +214,19 @@ final class PastoCommandExecutor {
         case .failure(let err):
             return .failure(err)
         case .success(let (item, idx)):
+            if let uti = request.uti?.trimmingCharacters(in: .whitespacesAndNewlines), !uti.isEmpty {
+                guard let extracted = item.rawData(forUTI: uti) else {
+                    let available = item.availableFormatBadges.map(\.uti).joined(separator: ", ")
+                    return .failure("Format '\(uti)' not stored on item \(shortID(for: item.id)). Available: \(available)")
+                }
+                return PastoIPCResponse(
+                    ok: true,
+                    item: makeItemDTO(item, index: idx),
+                    rawDataBase64: extracted.data.base64EncodedString(),
+                    rawDataUTI: extracted.uti
+                )
+            }
+
             let rawBase64: String?
             if request.includeRawData == true, item.itemType == .image {
                 rawBase64 = item.imageData?.base64EncodedString()
@@ -683,6 +704,43 @@ final class PastoCommandExecutor {
         )
     }
 
+    private func handleStackPasteAll(_ request: PastoIPCRequest) -> PastoIPCResponse {
+        guard !pasteStackManager.items.isEmpty else {
+            return .failure("Paste Stack is empty")
+        }
+        let parts = pasteStackManager.items.map(\.displayText)
+        let sepRaw = request.separator ?? "newline"
+        let joined: String
+        if let preset = PasteStackJoinSeparator(rawValue: sepRaw.lowercased()) {
+            joined = preset.join(parts)
+        } else {
+            let unescaped = sepRaw
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\t", with: "\t")
+            joined = parts.joined(separator: unescaped)
+        }
+
+        pasteStackManager.clear()
+        PasteHelper.writePlainText(joined, to: pasteboard)
+
+        if request.pasteOnPop == true {
+            guard AccessibilityHelper.hasPermission else {
+                return PastoIPCResponse(
+                    ok: false,
+                    error: "Joined Paste Stack onto clipboard, but Accessibility permission is required to simulate ⌘V.",
+                    stack: makeStackDTO()
+                )
+            }
+            triggerPasteKeystroke(targetApp: targetAppProvider?())
+        }
+
+        return PastoIPCResponse(
+            ok: true,
+            message: "Joined \(parts.count) Paste Stack items (\(joined.count) chars)",
+            stack: makeStackDTO()
+        )
+    }
+
     // MARK: - Resolution & Formatting Helpers
 
     private func makeGlobalIndexMap() -> [UUID: Int] {
@@ -904,7 +962,8 @@ final class PastoCommandExecutor {
             imageWidth: item.imageWidth > 0 ? Int(item.imageWidth) : nil,
             imageHeight: item.imageHeight > 0 ? Int(item.imageHeight) : nil,
             ocrText: item.ocrText,
-            filePaths: paths
+            filePaths: paths,
+            formats: item.availableFormatBadges.map(\.label)
         )
     }
 

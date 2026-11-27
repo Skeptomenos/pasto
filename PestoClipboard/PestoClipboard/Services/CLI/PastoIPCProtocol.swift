@@ -92,6 +92,7 @@ public struct PastoItemDTO: Codable, Equatable, Sendable {
     public let imageHeight: Int?
     public let ocrText: String?
     public let filePaths: [String]?
+    public let formats: [String]?
 
     public nonisolated init(
         index: Int,
@@ -115,7 +116,8 @@ public struct PastoItemDTO: Codable, Equatable, Sendable {
         imageWidth: Int?,
         imageHeight: Int?,
         ocrText: String?,
-        filePaths: [String]?
+        filePaths: [String]?,
+        formats: [String]? = nil
     ) {
         self.index = index
         self.id = id
@@ -139,6 +141,7 @@ public struct PastoItemDTO: Codable, Equatable, Sendable {
         self.imageHeight = imageHeight
         self.ocrText = ocrText
         self.filePaths = filePaths
+        self.formats = formats
     }
 }
 
@@ -223,6 +226,8 @@ public enum PastoCommand: String, Codable, Sendable {
     case stackStatus
     case stackPush
     case stackPop
+    case stackPasteAll
+    case stackUndo
     case stackClear
     case stackReverse
     case stackStart
@@ -256,6 +261,8 @@ public struct PastoIPCRequest: Codable, Equatable, Sendable {
     public var targetApp: String?
     public var includeRawData: Bool?
     public var pasteOnPop: Bool?
+    public var uti: String?
+    public var separator: String?
 
     public nonisolated init(
         command: PastoCommand,
@@ -279,7 +286,9 @@ public struct PastoIPCRequest: Codable, Equatable, Sendable {
         includePinned: Bool? = nil,
         targetApp: String? = nil,
         includeRawData: Bool? = nil,
-        pasteOnPop: Bool? = nil
+        pasteOnPop: Bool? = nil,
+        uti: String? = nil,
+        separator: String? = nil
     ) {
         self.command = command
         self.query = query
@@ -303,6 +312,8 @@ public struct PastoIPCRequest: Codable, Equatable, Sendable {
         self.targetApp = targetApp
         self.includeRawData = includeRawData
         self.pasteOnPop = pasteOnPop
+        self.uti = uti
+        self.separator = separator
     }
 }
 
@@ -317,6 +328,8 @@ public struct PastoIPCResponse: Codable, Equatable, Sendable {
     public var pinboards: [PastoPinboardDTO]?
     public var stack: PastoStackDTO?
     public var rawImageBase64: String?
+    public var rawDataBase64: String?
+    public var rawDataUTI: String?
 
     public nonisolated init(
         ok: Bool,
@@ -328,7 +341,9 @@ public struct PastoIPCResponse: Codable, Equatable, Sendable {
         pinboard: PastoPinboardDTO? = nil,
         pinboards: [PastoPinboardDTO]? = nil,
         stack: PastoStackDTO? = nil,
-        rawImageBase64: String? = nil
+        rawImageBase64: String? = nil,
+        rawDataBase64: String? = nil,
+        rawDataUTI: String? = nil
     ) {
         self.ok = ok
         self.message = message
@@ -340,6 +355,8 @@ public struct PastoIPCResponse: Codable, Equatable, Sendable {
         self.pinboards = pinboards
         self.stack = stack
         self.rawImageBase64 = rawImageBase64
+        self.rawDataBase64 = rawDataBase64
+        self.rawDataUTI = rawDataUTI
     }
 
     public nonisolated static func failure(_ message: String) -> PastoIPCResponse {

@@ -3,6 +3,7 @@ import Foundation
 public enum PastoParsedInvocation: Equatable, Sendable {
     case help
     case version
+    case mcp(socketPathOverride: String?)
     case execute(
         request: PastoIPCRequest,
         jsonOutput: Bool,
@@ -25,7 +26,7 @@ public enum PastoCLIParseError: LocalizedError, Equatable, Sendable {
 }
 
 public enum PastoCLIParser {
-    public nonisolated static let versionString = "pasto 0.4.0"
+    public nonisolated static let versionString = "pasto 0.5.0"
 
     public nonisolated static let helpText = """
     pasto — Command-line interface for Pasto visual clipboard manager
@@ -52,7 +53,8 @@ public enum PastoCLIParser {
 
     PASTE STACK & DAEMON:
       stack [subcommand]         Manage Paste Stack: status | push <target...>
-                                 | pop [--paste] [--plain] | reverse | clear | start | stop
+                                 | pop [--paste] | paste-all [--sep <mode>] | undo | reverse | clear
+      mcp                        Start Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
       status                     Show Pasto daemon, IPC socket, SQLite store, and item counts
       pause | resume             Pause or resume live clipboard monitoring
       open | close               Open or close the bottom Pasto drawer
@@ -144,6 +146,8 @@ public enum PastoCLIParser {
             return .help
         case "version":
             return .version
+        case "mcp":
+            return .mcp(socketPathOverride: socketOverride)
         case "status":
             return wrap(PastoIPCRequest(command: .status))
         case "pause":
@@ -166,22 +170,33 @@ public enum PastoCLIParser {
 
         case "get", "cat":
             var plain = false
+            var uti: String?
             var positionals: [String] = []
-            for a in subArgs {
+            var idx = 0
+            while idx < subArgs.count {
+                let a = subArgs[idx]
                 if a == "--plain" {
                     plain = true
+                } else if a == "--uti" || a == "--format" {
+                    guard idx + 1 < subArgs.count else {
+                        throw PastoCLIParseError.message("Missing UTI or format name after \(a)")
+                    }
+                    uti = subArgs[idx + 1]
+                    idx += 1
                 } else if a.hasPrefix("-") {
                     throw PastoCLIParseError.message("Unknown flag '\(a)' for `pasto get`")
                 } else {
                     positionals.append(a)
                 }
+                idx += 1
             }
             let target = positionals.first ?? "1"
             return wrap(PastoIPCRequest(
                 command: .get,
                 targets: [target],
                 plainText: plain,
-                includeRawData: !ocrOnly && !jsonOutput
+                includeRawData: !ocrOnly && !jsonOutput && uti == nil,
+                uti: uti
             ))
 
         case "copy", "cp":
@@ -610,6 +625,32 @@ public enum PastoCLIParser {
                 }
             }
             return PastoIPCRequest(command: .stackPop, plainText: plain, pasteOnPop: paste)
+        case "paste-all", "join":
+            var paste = false
+            var plain: Bool?
+            var sep = "newline"
+            var idx = 0
+            while idx < rest.count {
+                let a = rest[idx]
+                switch a {
+                case "--paste":
+                    paste = true
+                case "--plain":
+                    plain = true
+                case "--sep", "--separator":
+                    guard idx + 1 < rest.count else {
+                        throw PastoCLIParseError.message("Missing separator after \(a)")
+                    }
+                    sep = rest[idx + 1]
+                    idx += 1
+                default:
+                    throw PastoCLIParseError.message("Unknown flag '\(a)' for `pasto stack paste-all`")
+                }
+                idx += 1
+            }
+            return PastoIPCRequest(command: .stackPasteAll, plainText: plain, pasteOnPop: paste, separator: sep)
+        case "undo":
+            return PastoIPCRequest(command: .stackUndo)
         case "clear":
             return PastoIPCRequest(command: .stackClear)
         case "reverse":

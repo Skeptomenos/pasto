@@ -185,10 +185,16 @@ struct GeneralSettingsView: View {
                             subtitle: "Show condensed cards to fit more items on screen",
                             isOn: $settings.compactMode
                         )
+
+                        SettingsToggle(
+                            title: "Compact menu bar popover",
+                            subtitle: "Open a vertical list from the menu bar icon while keeping the bottom drawer on your shortcut",
+                            isOn: $settings.menuBarClickOpensPopoverList
+                        )
                     }
                 }
 
-                SettingsSection(title: "Command Line") {
+                SettingsSection(title: "Command Line & MCP") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
                             Button {
@@ -212,7 +218,7 @@ struct GeneralSettingsView: View {
                             }
                         }
 
-                        Text("Add, search, pin, copy, and paste clipboard items from any terminal or script via `pasto`.")
+                        Text("Use `pasto` in terminals/scripts or configure `pasto mcp` as an MCP server for coding agents.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -304,6 +310,42 @@ struct ShortcutsSettingsView: View {
                             Text("Open Paste Stack")
                             Spacer()
                             KeyboardShortcuts.Recorder(for: .openPasteStack)
+                        }
+
+                        Divider()
+                            .padding(.vertical, 2)
+
+                        SettingsToggle(
+                            title: "Unformatted Paste shortcut",
+                            subtitle: "Strip formatting from the current clipboard item and paste plain text anywhere",
+                            isOn: $settings.plainTextPasteShortcutEnabled
+                        )
+
+                        if settings.plainTextPasteShortcutEnabled {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Paste Unformatted (Plain Text)")
+                                    Spacer()
+                                    KeyboardShortcuts.Recorder(for: .pastePlainText)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        KeyboardShortcuts.setShortcut(.init(.v, modifiers: [.command, .option]), for: .openHistory)
+                                        KeyboardShortcuts.setShortcut(.init(.v, modifiers: [.command, .shift]), for: .pastePlainText)
+                                    } label: {
+                                        Label("Use ⇧⌘V for Unformatted Paste (Drawer → ⌥⌘V)", systemImage: "arrow.triangle.2.circlepath")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Spacer()
+                                }
+                            }
+                            .padding(10)
+                            .background(Color.primary.opacity(0.04))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
 
                         Divider()

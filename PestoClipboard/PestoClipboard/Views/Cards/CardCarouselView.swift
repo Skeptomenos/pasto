@@ -46,8 +46,24 @@ enum PasteDragSession {
             }
 
         case .file:
-            if let firstURL = decorator.fileURLs?.first {
-                return NSItemProvider(object: firstURL as NSURL)
+            if let urls = decorator.fileURLs, !urls.isEmpty {
+                if urls.count == 1 {
+                    return NSItemProvider(object: urls[0] as NSURL)
+                }
+                let provider = NSItemProvider(object: urls[0] as NSURL)
+                let joinedPaths = urls.map(\.path).joined(separator: "\n")
+                provider.registerDataRepresentation(
+                    forTypeIdentifier: UTType.utf8PlainText.identifier,
+                    visibility: .all
+                ) { completion in
+                    completion(Data(joinedPaths.utf8), nil)
+                    return nil
+                }
+                // Also populate system drag pasteboard with all file URLs for Finder multi-file drops
+                let dragPB = NSPasteboard(name: .drag)
+                dragPB.clearContents()
+                dragPB.writeObjects(urls as [NSURL])
+                return provider
             }
         }
 
@@ -61,6 +77,8 @@ struct CardCarouselView: View {
     @ObservedObject var viewModel: HistoryViewModel
     let isCompact: Bool
     let onDismiss: () -> Void
+
+    @State private var isPinboardDropTargeted = false
 
     var body: some View {
         let decorators = viewModel.filteredDecorators
@@ -138,6 +156,22 @@ struct CardCarouselView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if isPinboardDropTargeted, let board = viewModel.selectedPinboard {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(board.swiftUIColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(
+            of: [.item, .fileURL, .image, .url, .plainText, .utf8PlainText],
+            isTargeted: $isPinboardDropTargeted
+        ) { providers in
+            guard let board = viewModel.selectedPinboard else { return false }
+            return handlePinboardDropProviders(providers, onto: board, historyManager: viewModel.historyManager)
+        }
     }
 
     private func scrollToSelectedOrLeading(proxy: ScrollViewProxy, animated: Bool) {

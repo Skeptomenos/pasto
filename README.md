@@ -8,10 +8,10 @@
 
 <p>
   <a href="https://github.com/Skeptomenos/pasto/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.4.0-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.5.0-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20Universal-1D2438?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
-  <img src="https://img.shields.io/badge/CLI-pasto%20Unix%20Socket-30D158?style=for-the-badge&logo=gnubash&logoColor=white" alt="pasto CLI" />
+  <img src="https://img.shields.io/badge/CLI%20%2B%20MCP-pasto%20Unix%20Socket-30D158?style=for-the-badge&logo=gnubash&logoColor=white" alt="pasto CLI + MCP" />
   <img src="https://img.shields.io/badge/Privacy-100%25%20On--Device-FF9F0A?style=for-the-badge" alt="100% On-Device" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-5856D6?style=for-the-badge" alt="MIT License" />
@@ -97,8 +97,23 @@ pasto paste 1 --app Safari
 # Organize cards, Pinboards & Paste Stack
 pasto pin 1 "Important Notes" --create --color yellow
 pasto rename 1 "Q4 Release Checklist"
-pasto stack push 1 2 3 && pasto stack pop
+pasto stack push 1 2 3 && pasto stack paste-all --sep comma
 pasto status
+```
+
+### Built-In MCP Server (`pasto mcp`)
+
+Connect Claude Desktop, Claude Code, Cursor, Zed, or T3 Code directly to Pasto (delivers copied screenshots as native `image/png` vision blocks alongside Vision OCR):
+
+```json
+{
+  "mcpServers": {
+    "pasto": {
+      "command": "/Users/YOUR_USER/.local/bin/pasto",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ---

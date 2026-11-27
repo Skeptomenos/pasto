@@ -89,22 +89,22 @@ final class MetadataEnrichmentService {
         }
     }
 
-    nonisolated static func recognizeText(in imageData: Data) -> String? {
+    nonisolated static func recognizeText(in imageData: Data, accurate: Bool = false) -> String? {
         guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
 
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
-        request.usesLanguageCorrection = false
+        request.recognitionLevel = accurate ? .accurate : .fast
+        request.usesLanguageCorrection = accurate
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
             try handler.perform([request])
             let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
             let joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            return joined.isEmpty ? nil : String(joined.prefix(4000))
+            return joined.isEmpty ? nil : String(joined.prefix(8000))
         } catch {
             return nil
         }

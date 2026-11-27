@@ -1,4 +1,4 @@
-.PHONY: generate build build-debug test clean install dmg bump-version locales-export locales-import locales-status
+.PHONY: generate build build-debug test clean install dmg screenshots bump-version locales-export locales-import locales-status
 
 PROJECT_NAME = PestoClipboard
 APP_NAME = Pasto
@@ -76,6 +76,15 @@ dmg: generate
 
 clean:
 	rm -rf $(BUILD_DIR) dmg-contents *.dmg
+
+screenshots: install
+	@RAW_DIR="/tmp/pasto-readme-raw"; \
+	rm -rf "$$RAW_DIR" && mkdir -p "$$RAW_DIR"; \
+	"/Applications/$(APP_NAME).app/Contents/MacOS/$(APP_NAME)" --demo-showcase --demo-light --export-screenshots "$$RAW_DIR"; \
+	"/Applications/$(APP_NAME).app/Contents/MacOS/$(APP_NAME)" --demo-showcase --demo-dark --demo-search --demo-quicklook --demo-stack --demo-settings --export-screenshots "$$RAW_DIR"; \
+	"/Applications/$(APP_NAME).app/Contents/MacOS/$(APP_NAME)" --demo-showcase --demo-light --demo-quicklook --demo-stack --demo-settings --export-screenshots "$$RAW_DIR/light-modals"; \
+	swift scripts/compose_readme_media.swift; \
+	rm -rf "$$RAW_DIR"
 
 # Bump version: make bump-version V=0.0.4
 bump-version:

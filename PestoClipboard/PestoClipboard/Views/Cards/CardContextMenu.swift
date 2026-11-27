@@ -66,6 +66,23 @@ struct CardContextMenu: View {
             Label("Copy", systemImage: "doc.on.doc")
         }
 
+        let formats = item.availableFormatBadges
+        if formats.count >= 2 {
+            Menu {
+                ForEach(formats) { badge in
+                    Button {
+                        PasteHelper.writeSpecificFormat(uti: badge.uti, from: item, to: NSPasteboard.general)
+                        viewModel.historyManager.moveToTop(item)
+                    } label: {
+                        let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(badge.byteCount), countStyle: .file)
+                        Text("Copy \(badge.label) (\(sizeStr))")
+                    }
+                }
+            } label: {
+                Label("Copy Specific Format", systemImage: "square.on.square.dashed")
+            }
+        }
+
         Divider()
 
         // MARK: Edit, Rename & Paste Stack

@@ -63,7 +63,11 @@ class HistoryViewModel: ObservableObject {
     }
 
     var hasActiveFilters: Bool {
-        !searchText.isEmpty || selectedKindFilter != nil || selectedAppFilter != nil || selectedDateFilter != nil
+        !searchText.isEmpty
+            || showStarredOnly
+            || selectedKindFilter != nil
+            || selectedAppFilter != nil
+            || selectedDateFilter != nil
     }
 
     /// Unique source applications seen in history for smart filter pills.
@@ -270,6 +274,7 @@ class HistoryViewModel: ObservableObject {
 
     func deactivateSearchAndClear() {
         searchText = ""
+        showStarredOnly = false
         selectedKindFilter = nil
         selectedAppFilter = nil
         selectedDateFilter = nil
@@ -280,6 +285,7 @@ class HistoryViewModel: ObservableObject {
 
     func clearAllFilters() {
         searchText = ""
+        showStarredOnly = false
         selectedKindFilter = nil
         selectedAppFilter = nil
         selectedDateFilter = nil

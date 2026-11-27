@@ -49,6 +49,32 @@ struct TopBarView: View {
         return false
     }
 
+    @discardableResult
+    static func handleFileDrop(
+        urls: [URL],
+        onto pinboard: Pinboard,
+        in historyManager: ClipboardHistoryManager
+    ) -> Bool {
+        let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existingURLs.isEmpty else { return false }
+        let item = historyManager.addFileItem(urls: existingURLs, sourceApp: nil)
+        historyManager.addItem(item, to: pinboard)
+        return true
+    }
+
+    @discardableResult
+    static func handleImageDrop(
+        imageData: Data,
+        onto pinboard: Pinboard,
+        in historyManager: ClipboardHistoryManager
+    ) -> Bool {
+        guard !imageData.isEmpty, NSImage(data: imageData) != nil else { return false }
+        let thumb = ThumbnailGenerator.generateThumbnail(from: imageData, maxSize: Constants.cardThumbnailMaxSize)
+        let item = historyManager.addImageItem(imageData: imageData, thumbnailData: thumb, sourceApp: nil)
+        historyManager.addItem(item, to: pinboard)
+        return true
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -467,8 +493,8 @@ private struct PinboardTabPill: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { isHovered = $0 }
-        .onDrop(of: [.item, .plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
-            handleDropProviders(providers, onto: pinboard, historyManager: viewModel.historyManager)
+        .onDrop(of: [.item, .fileURL, .image, .url, .plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
+            handlePinboardDropProviders(providers, onto: pinboard, historyManager: viewModel.historyManager)
         }
         .contextMenu {
             Button {
@@ -596,26 +622,95 @@ private struct CompactPinboardDotButton: View {
         .buttonStyle(.plain)
         .help(pinboard.name)
         .accessibilityLabel(pinboard.name)
-        .onDrop(of: [.item, .plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
-            handleDropProviders(providers, onto: pinboard, historyManager: viewModel.historyManager)
+        .onDrop(of: [.item, .fileURL, .image, .url, .plainText, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
+            handlePinboardDropProviders(providers, onto: pinboard, historyManager: viewModel.historyManager)
         }
     }
 }
 
-// MARK: - Shared Drop Provider Extraction
+// MARK: - Shared Drop Provider Extraction (Files, Images, Links & Text)
 
-private func handleDropProviders(
+func handlePinboardDropProviders(
     _ providers: [NSItemProvider],
     onto pinboard: Pinboard,
     historyManager: ClipboardHistoryManager
 ) -> Bool {
-    // Fast-path for in-app drags of any card type (Image, File, Rich Text, Link, Color)
+    // 1. Fast-path for in-app drags of any card type (Image, File, Rich Text, Link, Color)
     if let draggedItem = PasteDragSession.draggedItem, !draggedItem.isDeleted {
         historyManager.addItem(draggedItem, to: pinboard)
         PasteDragSession.draggedItem = nil
         return true
     }
 
+    // 2. External File URL drops (Finder single or multi-file drop)
+    let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+    if !fileProviders.isEmpty {
+        let lock = NSLock()
+        var collectedURLs: [URL] = []
+        let group = DispatchGroup()
+
+        for fp in fileProviders {
+            group.enter()
+            fp.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { reading, _ in
+                defer { group.leave() }
+                let resolved: URL?
+                if let url = reading as? URL {
+                    resolved = url
+                } else if let data = reading as? Data {
+                    resolved = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let str = reading as? String {
+                    resolved = URL(string: str)
+                } else {
+                    resolved = nil
+                }
+                if let url = resolved, url.isFileURL {
+                    lock.lock()
+                    collectedURLs.append(url)
+                    lock.unlock()
+                }
+            }
+        }
+
+        group.notify(queue: .main) {
+            _ = TopBarView.handleFileDrop(urls: collectedURLs, onto: pinboard, in: historyManager)
+        }
+        return true
+    }
+
+    // 3. External Image drops (Safari, Preview, Photos)
+    if let imageProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }) {
+        imageProvider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+            guard let data, !data.isEmpty else { return }
+            DispatchQueue.main.async {
+                _ = TopBarView.handleImageDrop(imageData: data, onto: pinboard, in: historyManager)
+            }
+        }
+        return true
+    }
+
+    // 4. External Web URL drops
+    if let urlProvider = providers.first(where: {
+        $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+            && !$0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+    }) {
+        urlProvider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { reading, _ in
+            let urlStr: String?
+            if let url = reading as? URL {
+                urlStr = url.absoluteString
+            } else if let data = reading as? Data {
+                urlStr = URL(dataRepresentation: data, relativeTo: nil)?.absoluteString ?? String(data: data, encoding: .utf8)
+            } else {
+                urlStr = reading as? String
+            }
+            guard let urlStr, !urlStr.isEmpty else { return }
+            DispatchQueue.main.async {
+                TopBarView.handleDrop(text: urlStr, onto: pinboard, in: historyManager)
+            }
+        }
+        return true
+    }
+
+    // 5. Plain text drops
     guard let provider = providers.first(where: {
         $0.canLoadObject(ofClass: NSString.self)
             || $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)

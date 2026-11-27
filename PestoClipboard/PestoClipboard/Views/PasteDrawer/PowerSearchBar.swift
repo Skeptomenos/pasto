@@ -13,7 +13,8 @@ struct PowerSearchBar: View {
     private static let focusStrokeColor = Color(hex: "#0A84FF") ?? .accentColor
 
     private var hasSmartFilterChips: Bool {
-        viewModel.selectedKindFilter != nil
+        viewModel.showStarredOnly
+            || viewModel.selectedKindFilter != nil
             || viewModel.selectedAppFilter != nil
             || viewModel.selectedDateFilter != nil
     }
@@ -41,6 +42,15 @@ struct PowerSearchBar: View {
                 .foregroundStyle(.secondary)
 
             // Active smart filter chips
+            if viewModel.showStarredOnly {
+                SearchFilterChip(
+                    title: String(localized: "Pinned"),
+                    systemImage: "pin.fill"
+                ) {
+                    viewModel.showStarredOnly = false
+                }
+            }
+
             if let kind = viewModel.selectedKindFilter {
                 SearchFilterChip(
                     title: kind.displayName,
@@ -124,6 +134,20 @@ struct PowerSearchBar: View {
 
     private var filterMenuButton: some View {
         Menu {
+            Button {
+                viewModel.showStarredOnly.toggle()
+            } label: {
+                HStack {
+                    Label("Pinned Only", systemImage: "pin.fill")
+                    if viewModel.showStarredOnly {
+                        Spacer()
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+
+            Divider()
+
             Menu {
                 ForEach(PasteCardKind.allCases) { kind in
                     Button {

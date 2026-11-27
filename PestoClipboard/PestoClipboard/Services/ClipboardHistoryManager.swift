@@ -89,14 +89,37 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         self.maxItemsOverride = maxItems
         fetchItems()
         fetchPinboards()
+
+        SettingsManager.shared.$sortOrder
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.fetchItems()
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - Fetch History & Pinboards
 
+    private func applyConfiguredSortOrder(_ rawItems: [ClipboardItem]) -> [ClipboardItem] {
+        switch SettingsManager.shared.sortOrder {
+        case .recentlyUsed:
+            return rawItems.sorted {
+                let lhs = $0.lastUsedAt ?? $0.createdAt
+                let rhs = $1.lastUsedAt ?? $1.createdAt
+                if lhs != rhs { return lhs > rhs }
+                return $0.createdAt > $1.createdAt
+            }
+        case .dateAdded:
+            return rawItems.sorted { $0.createdAt > $1.createdAt }
+        }
+    }
+
     func fetchItems() {
         let request = ClipboardItem.allItemsFetchRequest()
         do {
-            items = try viewContext.fetch(request)
+            let fetched = try viewContext.fetch(request)
+            items = applyConfiguredSortOrder(fetched)
         } catch {
             print("Failed to fetch clipboard items: \(error)")
             lastError = .fetchFailed(error)
@@ -115,7 +138,8 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     func searchItems(query: String) {
         let request = ClipboardItem.searchFetchRequest(query: query)
         do {
-            items = try viewContext.fetch(request)
+            let fetched = try viewContext.fetch(request)
+            items = applyConfiguredSortOrder(fetched)
         } catch {
             print("Failed to search clipboard items: \(error)")
             lastError = .searchFailed(error)
@@ -240,7 +264,12 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     }
 
     @discardableResult
-    func addTextItem(_ text: String, rtfData: Data? = nil, sourceApp: SourceAppInfo?) -> ClipboardItem? {
+    func addTextItem(
+        _ text: String,
+        rtfData: Data? = nil,
+        htmlData: Data? = nil,
+        sourceApp: SourceAppInfo?
+    ) -> ClipboardItem? {
         let hash = computeHash(for: text)
 
         if let existingItem = findItem(byHash: hash) {
@@ -250,11 +279,21 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
                 existingItem.sourceAppPath = sourceApp.bundlePath
                 existingItem.sourceAppColorHex = sourceApp.colorHex
             }
+            if let htmlData, !htmlData.isEmpty,
+               !(existingItem.contents ?? []).contains(where: { $0.type == NSPasteboard.PasteboardType.html.rawValue }) {
+                _ = ClipboardItemContent.create(
+                    in: viewContext,
+                    type: NSPasteboard.PasteboardType.html.rawValue,
+                    value: htmlData,
+                    order: 0,
+                    item: existingItem
+                )
+            }
             moveToTop(existingItem)
             return existingItem
         }
 
-        let itemType: ClipboardItemType = rtfData != nil ? .rtf : .text
+        let itemType: ClipboardItemType = (rtfData != nil || htmlData != nil) ? .rtf : .text
         let item = ClipboardItem.create(
             in: viewContext,
             type: itemType,
@@ -263,6 +302,16 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
             contentHash: hash,
             sourceApp: sourceApp
         )
+
+        if let htmlData, !htmlData.isEmpty {
+            _ = ClipboardItemContent.create(
+                in: viewContext,
+                type: NSPasteboard.PasteboardType.html.rawValue,
+                value: htmlData,
+                order: 0,
+                item: item
+            )
+        }
 
         saveAndRefresh()
         pruneIfNeeded()
@@ -502,7 +551,7 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     // MARK: - Update
 
     func moveToTop(_ item: ClipboardItem) {
-        item.createdAt = Date()
+        item.lastUsedAt = Date()
         saveAndRefresh()
     }
 
@@ -524,18 +573,31 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
     func updateTextContent(_ item: ClipboardItem, newText: String) {
         item.textContent = newText
         item.contentHash = computeHash(for: newText)
-        item.createdAt = Date()
+        item.lastUsedAt = Date()
         item.detectedColorHex = ColorParser.parse(newText)?.hex
         item.detectedURL = MetadataEnrichmentService.detectSingleURL(in: newText)?.absoluteString
         item.linkTitle = nil
         item.linkPreviewData = nil
 
         item.rtfData = nil
+        if let contents = item.contents {
+            for entry in contents where entry.type == NSPasteboard.PasteboardType.html.rawValue {
+                viewContext.delete(entry)
+            }
+        }
         if item.itemType == .rtf {
             item.contentType = ClipboardItemType.text.rawValue
         }
 
         saveAndRefresh()
+
+        if !persistenceController.isInMemory, let url = item.urlValue {
+            MetadataEnrichmentService.shared.enrichLinkMetadata(
+                for: item.id,
+                url: url,
+                historyManager: self
+            )
+        }
     }
 
     // MARK: - Delete

@@ -135,12 +135,17 @@ class ClipboardMonitor: ObservableObject {
             }
         }
 
-        // Check for text (including RTF)
+        // Check for text (including RTF & HTML)
         if settings.captureText {
             let (text, rtfData) = extractTextAndRTF(from: pasteboard)
+            let htmlData = pasteboard.data(forType: .html)
             if let text = text, !text.isEmpty {
-                Self.logger.info("Captured text (\(text.count) chars, RTF: \(rtfData != nil), plaintext mode: \(settings.plainTextMode))")
-                historyManager.addTextItem(text, rtfData: rtfData, sourceApp: sourceApp)
+                Self.logger.info("Captured text (\(text.count) chars, RTF: \(rtfData != nil), HTML: \(htmlData != nil), plaintext mode: \(settings.plainTextMode))")
+                if let manager = historyManager as? ClipboardHistoryManager {
+                    manager.addTextItem(text, rtfData: rtfData, htmlData: htmlData, sourceApp: sourceApp)
+                } else {
+                    historyManager.addTextItem(text, rtfData: rtfData, sourceApp: sourceApp)
+                }
                 enqueueNewestItemIntoPasteStackIfNeeded()
                 playCaptureSoundIfEnabled()
 

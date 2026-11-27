@@ -2,6 +2,41 @@ import AppKit
 import Combine
 import Foundation
 
+public enum PasteStackJoinSeparator: String, CaseIterable, Identifiable, Sendable {
+    case newline = "newline"
+    case comma = "comma"
+    case tab = "tab"
+    case space = "space"
+    case markdownList = "bullets"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .newline: return String(localized: "Newlines")
+        case .comma: return String(localized: "Comma-Separated (, )")
+        case .tab: return String(localized: "Tab-Separated (Sheets)")
+        case .space: return String(localized: "Spaces")
+        case .markdownList: return String(localized: "Markdown Bullet List")
+        }
+    }
+
+    public func join(_ parts: [String]) -> String {
+        switch self {
+        case .newline:
+            return parts.joined(separator: "\n")
+        case .comma:
+            return parts.joined(separator: ", ")
+        case .tab:
+            return parts.joined(separator: "\t")
+        case .space:
+            return parts.joined(separator: " ")
+        case .markdownList:
+            return parts.map { "- \($0)" }.joined(separator: "\n")
+        }
+    }
+}
+
 /// Sequential Paste Stack engine (`⇧⌘C`), modeled after Paste's Paste Stack workflow.
 /// When active, copied items queue up in order and can be pasted one-by-one or all at once.
 @MainActor
@@ -142,6 +177,26 @@ final class PasteStackManager: ObservableObject {
 
         PasteHelper.writePlainText(joined, to: NSPasteboard.general)
         activateAndSimulatePaste(targetApp: targetApp)
+    }
+
+    @discardableResult
+    func pasteAllJoined(
+        mode: PasteStackJoinSeparator,
+        asPlainText: Bool,
+        simulateKeystroke: Bool = true,
+        targetApp: NSRunningApplication? = nil
+    ) -> String? {
+        guard !items.isEmpty else { return nil }
+        let joined = mode.join(items.map(\.displayText))
+        items.removeAll()
+        undoBuffer = nil
+        canUndo = false
+
+        PasteHelper.writePlainText(joined, to: NSPasteboard.general)
+        if simulateKeystroke {
+            activateAndSimulatePaste(targetApp: targetApp)
+        }
+        return joined
     }
 
     private func performPaste(item: ClipboardItem, asPlainText: Bool, targetApp: NSRunningApplication?) {
