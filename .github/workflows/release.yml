@@ -104,6 +104,14 @@ jobs:
             ENABLE_HARDENED_RUNTIME=YES \
             CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             OTHER_CODE_SIGN_FLAGS="--timestamp --keychain $KEYCHAIN_PATH"
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN_PATH" \
+            --sign "Developer ID Application" \
+            build/Build/Products/Release/Pasto.app/Contents/MacOS/pasto-cli
+          codesign --force --options runtime --timestamp \
+            --entitlements PestoClipboard/PestoClipboard/PestoClipboard.entitlements \
+            --keychain "$KEYCHAIN_PATH" \
+            --sign "Developer ID Application" \
+            build/Build/Products/Release/Pasto.app
 
       - name: Build Universal Release (Ad-hoc)
         if: steps.signing.outputs.signed != 'true'
@@ -196,11 +204,7 @@ jobs:
 
             1. Download `${{ env.DMG_NAME }}` below
             2. Open the DMG and drag **Pasto** to **Applications**
-            3. If macOS Gatekeeper warns on first launch (ad-hoc signed build), run:
-               ```bash
-               xattr -cr /Applications/Pasto.app
-               ```
-            4. Optional CLI (`pasto`): open **Pasto → Settings → General → Install 'pasto' CLI** (or link `/Applications/Pasto.app/Contents/MacOS/pasto-cli` to `~/.local/bin/pasto`).
+            3. Optional CLI & MCP (`pasto` / `pasto mcp`): open **Pasto → Settings → General → Install 'pasto' CLI** (or link `/Applications/Pasto.app/Contents/MacOS/pasto-cli` to `~/.local/bin/pasto`).
 
             ## Verification
 

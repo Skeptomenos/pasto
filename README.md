@@ -122,13 +122,9 @@ Connect Claude Desktop, Claude Code, Cursor, Zed, or T3 Code directly to Pasto (
 
 ### Option 1 — Download Prebuilt Universal DMG *(Recommended)*
 
-1. Download **[`Pasto-0.4.0.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer).
+1. Download **[`Pasto-0.5.0.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer — **signed & notarized with Apple Developer ID**).
 2. Open the disk image and drag **Pasto** into **Applications**.
-3. If macOS Gatekeeper prompts on first launch *(ad-hoc signed open-source build)*, clear the quarantine attribute once:
-   ```bash
-   xattr -cr /Applications/Pasto.app
-   ```
-4. Launch **Pasto** and press **`⇧⌘V`**! To enable the terminal command, click **Install `'pasto'` CLI** in **Settings → General**.
+3. Launch **Pasto** and press **`⇧⌘V`**! To enable the terminal command, click **Install `'pasto'` CLI** in **Settings → General**.
 
 ### Option 2 — Build & Install from Source
 
