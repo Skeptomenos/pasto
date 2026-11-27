@@ -183,7 +183,7 @@ public enum PastoMCPServer {
                 ],
                 "serverInfo": [
                     "name": "pasto-mcp",
-                    "version": "0.5.4"
+                    "version": "0.5.5"
                 ]
             ]
             return (encodeResult(id: requestID, result: result), true, negotiatedVersion)

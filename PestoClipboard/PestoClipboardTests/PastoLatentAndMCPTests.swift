@@ -340,4 +340,55 @@ struct PastoLatentAndMCPTests {
         let (_, evilResp) = try await URLSession.shared.data(for: evilReq)
         #expect((evilResp as? HTTPURLResponse)?.statusCode == 403)
     }
+
+    // MARK: - In-App Update Checker & Context Menu Integration
+
+    @Test func semanticVersionComparisonAndGitHubReleaseEvaluationAndMenuBarUpdateItems() throws {
+        #expect(SemanticVersion("v0.5.4")! < SemanticVersion("0.5.5")!)
+        #expect(SemanticVersion("0.5.9")! < SemanticVersion("0.5.10")!)
+        #expect(SemanticVersion("0.5") == SemanticVersion("0.5.0"))
+        #expect(SemanticVersion("0.5.5-nightly.abc")! < SemanticVersion("0.5.5")!)
+
+        let sampleReleaseJSON = Data("""
+        {
+          "tag_name": "v0.6.0",
+          "name": "Pasto v0.6.0",
+          "body": "### What's New\\n- Faster search",
+          "html_url": "https://github.com/Skeptomenos/pasto/releases/tag/v0.6.0",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Pasto-0.6.0.dmg",
+              "browser_download_url": "https://github.com/Skeptomenos/pasto/releases/download/v0.6.0/Pasto-0.6.0.dmg",
+              "size": 5890000,
+              "digest": "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+            }
+          ]
+        }
+        """.utf8)
+
+        let detected = try UpdateManager.evaluateReleasePayload(
+            data: sampleReleaseJSON,
+            currentVersion: SemanticVersion("0.5.5")!
+        )
+        #expect(detected?.version == SemanticVersion("0.6.0"))
+        #expect(detected?.dmgAssetName == "Pasto-0.6.0.dmg")
+        #expect(detected?.sha256Hex == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+
+        // When current version is already >= remote tag, returns nil (up to date)
+        let upToDate = try UpdateManager.evaluateReleasePayload(
+            data: sampleReleaseJSON,
+            currentVersion: SemanticVersion("0.6.0")!
+        )
+        #expect(upToDate == nil)
+
+        // Verify right-click menu bar context menu contains Check for Updates & versioned About item
+        let manager = makeManager()
+        let monitor = ClipboardMonitor(historyManager: manager)
+        let statusController = StatusBarController(historyManager: manager, clipboardMonitor: monitor)
+        let menuTitles = statusController.buildContextMenu().items.map(\.title)
+        #expect(menuTitles.contains("Check for Updates..."))
+        #expect(menuTitles.contains { $0.hasPrefix("Version ") })
+    }
 }

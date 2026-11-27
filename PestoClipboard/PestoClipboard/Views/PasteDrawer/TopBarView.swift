@@ -14,6 +14,7 @@ struct TopBarView: View {
 
     @ObservedObject private var settings = SettingsManager.shared
     @ObservedObject private var pasteStack = PasteStackManager.shared
+    @ObservedObject private var updater = UpdateManager.shared
 
     @State private var isHoveringResizeHandle = false
     @State private var isDraggingResize = false
@@ -427,6 +428,17 @@ struct TopBarView: View {
                 onSettings()
             } label: {
                 Label("Settings...", systemImage: "gearshape")
+            }
+
+            Button {
+                AppEventBus.shared.hideHistoryPanel()
+                UpdateWindowController.shared.showAndCheck(triggerCheck: updater.availableUpdate == nil)
+            } label: {
+                if let update = updater.availableUpdate {
+                    Label("Update to v\(update.version.raw)…", systemImage: "arrow.down.circle.fill")
+                } else {
+                    Label("Check for Updates...", systemImage: "arrow.triangle.2.circlepath")
+                }
             }
 
             Button {

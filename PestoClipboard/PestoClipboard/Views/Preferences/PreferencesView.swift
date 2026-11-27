@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct PreferencesView: View {
     @State private var selectedTab: PreferenceTab = .general
+    @ObservedObject private var updater = UpdateManager.shared
 
     enum PreferenceTab: String, CaseIterable {
         case general = "General"
@@ -45,12 +46,23 @@ struct PreferencesView: View {
                         .interpolation(.high)
                         .frame(width: 28, height: 28)
 
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Pasto")
-                            .font(.system(size: 13.5, weight: .bold))
-                        Text("Visual Clipboard")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text("Pasto")
+                                .font(.system(size: 13.5, weight: .bold))
+                            Text("v\(updater.currentVersionString)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        if let update = updater.availableUpdate {
+                            Text("v\(update.version.raw) available")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#0A84FF") ?? .accentColor)
+                        } else {
+                            Text("Visual Clipboard")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .padding(.horizontal, 10)
@@ -128,6 +140,7 @@ struct PreferencesView: View {
 struct GeneralSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @ObservedObject private var mcpStatus = PastoMCPHTTPStatusStore.shared
+    @ObservedObject private var updater = UpdateManager.shared
     @State private var cliInstallStatus: String?
     @State private var mcpCopyFeedback: String?
     @State private var portInputText: String = String(SettingsManager.shared.mcpHTTPPort)
@@ -145,6 +158,54 @@ struct GeneralSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                SettingsSection(title: "Updates & Version") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text("Pasto v\(updater.currentVersionString)")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    updateStatusBadge
+                                }
+                                updateSubtitleView
+                            }
+
+                            Spacer(minLength: 8)
+
+                            if let update = updater.availableUpdate {
+                                Button {
+                                    updater.installAvailableUpdate()
+                                } label: {
+                                    Label("Update to v\(update.version.raw)", systemImage: "arrow.down.circle.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(isUpdaterBusy)
+                            }
+
+                            Button {
+                                updater.checkForUpdates(userInitiated: true)
+                            } label: {
+                                Text(updater.status == .checking ? "Checking…" : "Check for Updates")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isUpdaterBusy)
+                        }
+
+                        if case .downloading(_, let progress) = updater.status {
+                            ProgressView(value: progress, total: 1.0)
+                                .controlSize(.small)
+                        }
+
+                        SettingsToggle(
+                            title: "Check for updates automatically",
+                            subtitle: "Periodically check GitHub Releases for new signed versions of Pasto",
+                            isOn: $settings.checkForUpdatesAutomatically
+                        )
+                    }
+                }
+
                 SettingsSection(title: "Startup") {
                     SettingsToggle(
                         title: "Launch at login",
@@ -416,6 +477,9 @@ struct GeneralSettingsView: View {
         .onAppear {
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
             portInputText = String(settings.mcpHTTPPort)
+            if updater.lastCheckedAt == nil && settings.checkForUpdatesAutomatically {
+                updater.checkForUpdates(userInitiated: false)
+            }
         }
         .onReceive(permissionPollTimer) { _ in
             let current = AccessibilityHelper.hasPermission
@@ -425,6 +489,81 @@ struct GeneralSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
+        }
+    }
+
+    private var isUpdaterBusy: Bool {
+        switch updater.status {
+        case .checking, .downloading, .installing:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusBadge: some View {
+        switch updater.status {
+        case .upToDate:
+            Text("Up to Date")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.green)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.green.opacity(0.14)))
+        case .updateAvailable(let update):
+            Text("v\(update.version.raw) Available")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color(hex: "#0A84FF") ?? .accentColor))
+        case .checking:
+            ProgressView().controlSize(.mini)
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var updateSubtitleView: some View {
+        switch updater.status {
+        case .idle:
+            Text("Signed & notarized Universal macOS build (build \(updater.currentBuildString))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .checking:
+            Text("Checking GitHub Releases for updates…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .upToDate:
+            Text("You're running the latest release of Pasto.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .updateAvailable(let update):
+            HStack(spacing: 8) {
+                Text("Pasto v\(update.version.raw) is ready to download and install.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Release Notes ↗") {
+                    PreferencesWindowController.shared.yieldLevelForExternalSystemWindow()
+                    NSWorkspace.shared.open(update.htmlURL)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+        case .downloading(let update, _):
+            Text("Downloading Pasto v\(update.version.raw)…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .installing(let update):
+            Text("Verifying signature & restarting into Pasto v\(update.version.raw)…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .error(let message):
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.orange)
         }
     }
 

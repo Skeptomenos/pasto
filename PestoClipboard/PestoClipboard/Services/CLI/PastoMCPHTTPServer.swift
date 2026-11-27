@@ -249,7 +249,7 @@ public final class PastoMCPHTTPServer {
         if cleanPath == "/health" && req.method == "GET" {
             let displayHost = (host == "0.0.0.0") ? "127.0.0.1" : host
             let payload = """
-            {"ok":true,"service":"pasto-mcp","transport":"streamable-http","version":"0.5.4","endpoint":"http://\(displayHost):\(port)/mcp"}
+            {"ok":true,"service":"pasto-mcp","transport":"streamable-http","version":"0.5.5","endpoint":"http://\(displayHost):\(port)/mcp"}
             """
             let ok = RawHTTPResponse(
                 statusCode: 200,

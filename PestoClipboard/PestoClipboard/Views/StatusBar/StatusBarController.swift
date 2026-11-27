@@ -178,11 +178,25 @@ class StatusBarController {
         menu.addItem(compactModeItem)
         menu.addItem(NSMenuItem.separator())
 
+        let versionInfoItem = NSMenuItem(
+            title: "Version \(UpdateManager.shared.currentVersionString)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        versionInfoItem.isEnabled = false
+
         let settingsItem = NSMenuItem(
             title: String(localized: "Settings..."),
             action: #selector(showPreferencesAction),
             keyEquivalent: ","
         )
+
+        let checkUpdatesItem = NSMenuItem(
+            title: String(localized: "Check for Updates..."),
+            action: #selector(checkForUpdatesAction),
+            keyEquivalent: ""
+        )
+
         let aboutItem = NSMenuItem(
             title: String(localized: "About Pasto"),
             action: #selector(showAboutAction),
@@ -194,11 +208,22 @@ class StatusBarController {
             keyEquivalent: "q"
         )
 
+        menu.addItem(versionInfoItem)
+        if let update = UpdateManager.shared.availableUpdate {
+            let installUpdateItem = NSMenuItem(
+                title: "Update to Pasto v\(update.version.raw)…",
+                action: #selector(installAvailableUpdateAction),
+                keyEquivalent: ""
+            )
+            installUpdateItem.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+            menu.addItem(installUpdateItem)
+        }
+        menu.addItem(checkUpdatesItem)
         menu.addItem(settingsItem)
         menu.addItem(aboutItem)
         menu.addItem(quitItem)
 
-        for item in menu.items where !item.isSeparatorItem {
+        for item in menu.items where !item.isSeparatorItem && item.action != nil {
             item.target = self
         }
 
@@ -244,6 +269,20 @@ class StatusBarController {
         QuickLookWindowController.shared.close()
         panel.hidePanelImmediately()
         PreferencesWindowController.shared.showPreferences()
+    }
+
+    @objc private func checkForUpdatesAction() {
+        closeMiniPopover()
+        QuickLookWindowController.shared.close()
+        panel.hidePanelImmediately()
+        UpdateWindowController.shared.showAndCheck(triggerCheck: true)
+    }
+
+    @objc private func installAvailableUpdateAction() {
+        closeMiniPopover()
+        QuickLookWindowController.shared.close()
+        panel.hidePanelImmediately()
+        UpdateWindowController.shared.showAndCheck(triggerCheck: false)
     }
 
     @objc private func showAboutAction() {

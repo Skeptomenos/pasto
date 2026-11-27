@@ -67,6 +67,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             historyManager?.startAutoDeleteTimer()
             startCLIIPCServer()
             setupMCPHTTPServerBindings()
+            setupUpdateCheckerBindings()
         }
 
         setupGlobalHotkeys()
@@ -86,6 +87,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        UpdateManager.shared.stopAutomaticChecks()
         mcpHTTPServer?.stop()
         PastoMCPHTTPStatusStore.shared.isRunning = false
         PastoMCPHTTPStatusStore.shared.activeEndpoint = nil
@@ -191,6 +193,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             statusStore.lastError = error.localizedDescription
             print("⚠️ Failed to start Pasto MCP Streamable HTTP server: \(error.localizedDescription)")
         }
+    }
+
+    private func setupUpdateCheckerBindings() {
+        UpdateManager.shared.startAutomaticChecksIfEnabled()
+
+        SettingsManager.shared.$checkForUpdatesAutomatically
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { enabled in
+                if enabled {
+                    UpdateManager.shared.startAutomaticChecksIfEnabled()
+                } else {
+                    UpdateManager.shared.stopAutomaticChecks()
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func setupGlobalHotkeys() {

@@ -16,6 +16,10 @@ class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(launchAtLogin, forKey: "launchAtLogin") }
     }
 
+    @Published var checkForUpdatesAutomatically: Bool {
+        didSet { UserDefaults.standard.set(checkForUpdatesAutomatically, forKey: "checkForUpdatesAutomatically") }
+    }
+
     @Published var pasteAutomatically: Bool {
         didSet { UserDefaults.standard.set(pasteAutomatically, forKey: "pasteAutomatically") }
     }
@@ -194,6 +198,7 @@ class SettingsManager: ObservableObject {
 
     private init() {
         self.launchAtLogin = UserDefaults.standard.bool(forKey: "launchAtLogin")
+        self.checkForUpdatesAutomatically = UserDefaults.standard.object(forKey: "checkForUpdatesAutomatically") as? Bool ?? true
         self.pasteAutomatically = UserDefaults.standard.object(forKey: "pasteAutomatically") as? Bool ?? true
         self.plainTextMode = UserDefaults.standard.bool(forKey: "plainTextMode")
         self.isPaused = UserDefaults.standard.bool(forKey: "isPaused")
