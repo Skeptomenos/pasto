@@ -463,22 +463,38 @@ struct PasteCardViewsTests {
         #expect(panel.isVisible)
 
         // Simulate clicking "..." -> "Settings..." in TopBarView
-        panel.hidePanel(restorePreviousApp: false)
+        panel.hidePanelImmediately()
         PreferencesWindowController.shared.showPreferences()
 
         let prefsWindow = PreferencesWindowController.shared.preferencesWindow
+        #expect(!panel.isVisible)
         #expect(prefsWindow != nil)
         #expect(prefsWindow?.isVisible == true)
+        #expect(prefsWindow?.level == .floating)
         #expect(FloatingPanel.hasOtherVisibleAppWindow(excluding: panel))
 
-        // Wait past FloatingPanel.hideAnimationDuration (120ms) to ensure completionHandler
-        // does not bury or close the Settings window
-        try await Task.sleep(nanoseconds: 220_000_000)
+        // Wait past NSMenu teardown & drawer hide interval (260ms) to ensure Settings
+        // stays visible and floating in the foreground
+        try await Task.sleep(nanoseconds: 260_000_000)
 
         #expect(!panel.isVisible)
         #expect(prefsWindow?.isVisible == true)
+        #expect(prefsWindow?.level == .floating)
         #expect(FloatingPanel.hasOtherVisibleAppWindow(excluding: panel))
 
         prefsWindow?.close()
+    }
+
+    @Test func accessibilityPermissionGuideWindowOpensAndStaysInForeground() {
+        AccessibilityPermissionGuideController.shared.showGuide(triggeredByPasteAttempt: true)
+        let guideWin = AccessibilityPermissionGuideController.shared.guideWindow
+        #expect(guideWin != nil)
+        #expect(guideWin?.isVisible == true)
+        #expect(guideWin?.level == .floating)
+
+        AccessibilityPermissionGuideController.shared.openSystemAccessibilitySettings()
+        #expect(guideWin?.level == .normal)
+
+        AccessibilityPermissionGuideController.shared.close()
     }
 }

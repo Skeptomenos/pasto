@@ -11,6 +11,7 @@ struct MenuBarPopoverView: View {
     @StateObject private var viewModel: HistoryViewModel
     @ObservedObject private var settings = SettingsManager.shared
     @FocusState private var focusedField: PopoverFocus?
+    @State private var hasAccessibilityPermission = AccessibilityHelper.hasPermission
 
     let onDismiss: () -> Void
     let onOpenDrawer: () -> Void
@@ -66,6 +67,31 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
+            if !hasAccessibilityPermission && settings.pasteAutomatically {
+                Button {
+                    onDismiss()
+                    AccessibilityPermissionGuideController.shared.showGuide()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Enable Accessibility for Direct Paste")
+                            .font(.caption)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.square")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.orange.opacity(0.12))
+                }
+                .buttonStyle(.plain)
+
+                Divider()
+            }
+
             if viewModel.filteredDecorators.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "doc.on.clipboard")
@@ -104,6 +130,7 @@ struct MenuBarPopoverView: View {
         }
         .frame(width: 340, height: 440)
         .onAppear {
+            hasAccessibilityPermission = AccessibilityHelper.hasPermission
             viewModel.onPanelShow(previousAppName: targetAppProvider?()?.localizedName)
         }
         .onKeyPress(.upArrow) {

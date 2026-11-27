@@ -241,15 +241,17 @@ class StatusBarController {
 
     @objc private func showPreferencesAction() {
         closeMiniPopover()
-        hidePanel(restorePreviousApp: false)
+        QuickLookWindowController.shared.close()
+        panel.hidePanelImmediately()
         PreferencesWindowController.shared.showPreferences()
     }
 
     @objc private func showAboutAction() {
         closeMiniPopover()
-        hidePanel(restorePreviousApp: false)
+        QuickLookWindowController.shared.close()
+        panel.hidePanelImmediately()
+        NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func quitAction() {

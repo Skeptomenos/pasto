@@ -58,8 +58,16 @@ class EditWindowController {
 
         window.contentView = NSHostingView(rootView: editView)
         window.center()
+        NSApp.activate()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        RunLoop.main.perform(inModes: [.default]) { [weak window] in
+            MainActor.assumeIsolated {
+                guard let window, window.isVisible else { return }
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
 
         editWindow = window
     }

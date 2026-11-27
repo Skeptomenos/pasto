@@ -2,6 +2,10 @@ import AppKit
 import ApplicationServices
 
 struct AccessibilityHelper {
+    /// Optional GUI hook installed by `AppDelegate` so failed paste attempts open
+    /// Pasto's step-by-step Accessibility guide window with a direct System Settings link.
+    static var onPermissionMissingForPaste: (() -> Void)?
+
     /// Check if we have accessibility permissions
     static var hasPermission: Bool {
         AXIsProcessTrusted()

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -19,6 +20,8 @@ struct TopBarView: View {
     @State private var dragStartMouseY: CGFloat = 0
     @State private var dragStartHeight: CGFloat = Constants.defaultDrawerHeight
     @State private var showClearHistoryConfirmation = false
+    @State private var hasAccessibilityPermission = AccessibilityHelper.hasPermission
+    private let permissionPollTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     // MARK: - Pure Helpers (Testable)
 
@@ -107,6 +110,18 @@ struct TopBarView: View {
             }
         } message: {
             Text("Choose whether to keep your pinned items or remove everything from clipboard history.")
+        }
+        .onAppear {
+            hasAccessibilityPermission = AccessibilityHelper.hasPermission
+        }
+        .onReceive(permissionPollTimer) { _ in
+            let current = AccessibilityHelper.hasPermission
+            if current != hasAccessibilityPermission {
+                hasAccessibilityPermission = current
+            }
+        }
+        .onReceive(AppEventBus.shared.publisher(for: .showHistoryPanel)) {
+            hasAccessibilityPermission = AccessibilityHelper.hasPermission
         }
     }
 
@@ -299,6 +314,26 @@ struct TopBarView: View {
 
     private var rightControlsCluster: some View {
         HStack(spacing: 8) {
+            if !hasAccessibilityPermission && settings.pasteAutomatically {
+                Button {
+                    AppEventBus.shared.hideHistoryPanel()
+                    AccessibilityPermissionGuideController.shared.showGuide()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Enable Paste")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.orange))
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "Accessibility permission required to paste directly — click for setup guide & System Settings link"))
+            }
+
             if viewModel.clipboardMonitor.isPaused {
                 Button {
                     viewModel.clipboardMonitor.isPaused = false

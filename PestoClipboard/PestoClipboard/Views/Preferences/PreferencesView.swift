@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import KeyboardShortcuts
 import SwiftUI
 import UniformTypeIdentifiers
@@ -128,6 +129,7 @@ struct GeneralSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @State private var cliInstallStatus: String?
     @State private var hasAccessibilityPermission = AccessibilityHelper.hasPermission
+    private let permissionPollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
     private var cliSymlinkPath: String {
         (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/pasto")
@@ -159,24 +161,68 @@ struct GeneralSettingsView: View {
                             isOn: $settings.pasteAutomatically
                         )
 
-                        if !hasAccessibilityPermission {
+                        if hasAccessibilityPermission {
                             HStack(spacing: 10) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                                Text("Accessibility permission is required to paste directly into active windows.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: "checkmark.shield.fill")
+                                    .foregroundStyle(.green)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("macOS Accessibility Permission Granted")
+                                        .font(.caption)
+                                        .fontWeight(.semibold)
+                                    Text("Pasto can paste directly into your active window on double-click or Return.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                                 Spacer(minLength: 8)
-                                Button("Grant Permission") {
-                                    AccessibilityHelper.requestPermission()
+                                Button("Open Settings ↗") {
+                                    PreferencesWindowController.shared.yieldLevelForExternalSystemWindow()
                                     AccessibilityHelper.openAccessibilitySettings()
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
                             .padding(10)
-                            .background(Color.orange.opacity(0.10))
+                            .background(Color.green.opacity(0.09))
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                        .padding(.top, 1)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Accessibility Permission Required for Direct Paste")
+                                            .font(.caption)
+                                            .fontWeight(.semibold)
+                                        Text("1. Click \"Open Accessibility Settings\" below.\n2. Switch \"Pasto\" ON under Privacy & Security → Accessibility (if already ON from an older version, toggle it OFF and ON once).")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        PreferencesWindowController.shared.yieldLevelForExternalSystemWindow()
+                                        AccessibilityHelper.requestPermission()
+                                        AccessibilityHelper.openAccessibilitySettings()
+                                    } label: {
+                                        Label("Open Accessibility Settings", systemImage: "arrow.up.forward.app.fill")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+
+                                    Button("Step-by-Step Guide…") {
+                                        AccessibilityPermissionGuideController.shared.showGuide()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.orange.opacity(0.11))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
 
                         SettingsToggle(
@@ -274,6 +320,12 @@ struct GeneralSettingsView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
+        }
+        .onReceive(permissionPollTimer) { _ in
+            let current = AccessibilityHelper.hasPermission
+            if current != hasAccessibilityPermission {
+                hasAccessibilityPermission = current
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hasAccessibilityPermission = AccessibilityHelper.hasPermission

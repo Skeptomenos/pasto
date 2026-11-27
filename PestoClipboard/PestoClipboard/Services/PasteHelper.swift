@@ -162,7 +162,12 @@ struct PasteHelper {
         hasPermission: () -> Bool = { AccessibilityHelper.hasPermission },
         requestPermission: () -> Void = {
             guard !isRunningTests else { return }
-            AccessibilityHelper.requestPermission()
+            if let guideHandler = AccessibilityHelper.onPermissionMissingForPaste {
+                guideHandler()
+            } else {
+                AccessibilityHelper.requestPermission()
+                AccessibilityHelper.openAccessibilitySettings()
+            }
         },
         activateApp: @escaping (NSRunningApplication) -> Void = { app in
             guard !isRunningTests else { return }

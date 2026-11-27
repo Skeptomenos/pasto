@@ -34,8 +34,9 @@ class OnboardingWindowController {
         // Make window modal-like by setting level
         window?.level = .modalPanel
 
+        window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     func closeOnboarding(showHistoryPanel: Bool = false) {

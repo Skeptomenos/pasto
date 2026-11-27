@@ -48,6 +48,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsManager.shared.configure(historyManager: historyManager!)
         clipboardMonitor = ClipboardMonitor(historyManager: historyManager!)
         _ = SourceAppHelper.shared
+        AccessibilityHelper.onPermissionMissingForPaste = {
+            AccessibilityPermissionGuideController.shared.showGuide(triggeredByPasteAttempt: true)
+        }
 
         // Initialize status bar & bottom Paste drawer
         statusBarController = StatusBarController(

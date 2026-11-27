@@ -52,8 +52,16 @@ final class ItemModalsController {
 
         window.contentView = NSHostingView(rootView: view)
         window.center()
+        NSApp.activate()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        RunLoop.main.perform(inModes: [.default]) { [weak window] in
+            MainActor.assumeIsolated {
+                guard let window, window.isVisible else { return }
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
 
         renameWindow = window
     }
@@ -99,8 +107,16 @@ final class ItemModalsController {
 
         window.contentView = NSHostingView(rootView: view)
         window.center()
+        NSApp.activate()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        RunLoop.main.perform(inModes: [.default]) { [weak window] in
+            MainActor.assumeIsolated {
+                guard let window, window.isVisible else { return }
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
 
         newItemWindow = window
     }

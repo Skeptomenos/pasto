@@ -166,6 +166,15 @@ class FloatingPanel: NSPanel {
         }
     }
 
+    /// Synchronously orders out the drawer panel (0ms) without re-activating any external app,
+    /// used when transitioning immediately to Pasto's own Settings or About windows.
+    func hidePanelImmediately() {
+        previousApp = nil
+        visibilityToken += 1
+        orderOut(nil)
+        alphaValue = 1
+    }
+
     /// Synchronously orders out the drawer panel (0ms) so it immediately releases key-window focus
     /// before activating the target app and posting synthetic `⌘V`.
     @discardableResult
