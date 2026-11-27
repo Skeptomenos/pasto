@@ -1,20 +1,14 @@
 import AppKit
+import Combine
+import QuartzCore
 import SwiftUI
 
-// MARK: - Floating Panel
+// MARK: - Floating Panel (Paste Bottom Drawer)
 
 class FloatingPanel: NSPanel {
-    private static let defaultWidth: CGFloat = 320
-    private static let defaultHeight: CGFloat = 420
-    private static let minWidth: CGFloat = 280
-    private static let minHeight: CGFloat = 300
-    private static let maxWidth: CGFloat = 600
-    private static let maxHeight: CGFloat = 800
-
-    private static let positionXKey = "FloatingPanelPositionX"
-    private static let positionYKey = "FloatingPanelPositionY"
-    private static let widthKey = "FloatingPanelWidth"
-    private static let heightKey = "FloatingPanelHeight"
+    private static let slideOffset: CGFloat = 28
+    private static let showAnimationDuration: TimeInterval = 0.18
+    private static let hideAnimationDuration: TimeInterval = 0.12
 
     /// The app that was frontmost before we showed the panel
     private var previousApp: NSRunningApplication?
@@ -22,137 +16,185 @@ class FloatingPanel: NSPanel {
     /// Store the hosting view to use as first responder
     private var hostingView: NSView?
 
+    /// Incremented on every show/hide so stale hide completions cannot order out a newly shown panel
+    private var visibilityToken: Int = 0
+
+    private var cancellables = Set<AnyCancellable>()
+
+    // MARK: - Exposed Target App Properties
+
+    var previousAppName: String? {
+        previousApp?.localizedName
+    }
+
+    var targetApplication: NSRunningApplication? {
+        previousApp
+    }
+
+    // MARK: - Initialization
+
     init<Content: View>(contentView: Content) {
-        // Restore saved size or use defaults
-        let width = UserDefaults.standard.object(forKey: Self.widthKey) as? CGFloat ?? Self.defaultWidth
-        let height = UserDefaults.standard.object(forKey: Self.heightKey) as? CGFloat ?? Self.defaultHeight
+        let initialScreenFrame = Self.activeScreen()?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let initialRect = Self.dockedFrame(
+            for: initialScreenFrame,
+            desiredHeight: CGFloat(SettingsManager.shared.drawerHeight)
+        )
 
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.borderless, .nonactivatingPanel, .resizable],
+            contentRect: initialRect,
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
 
         configurePanel()
-        setupContent(contentView, width: width, height: height)
-        restorePosition()
+        setupContent(contentView, size: initialRect.size)
+        setupSettingsBindings()
     }
 
     private func configurePanel() {
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        isMovableByWindowBackground = true
+        isMovableByWindowBackground = false
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
-        minSize = NSSize(width: Self.minWidth, height: Self.minHeight)
-        maxSize = NSSize(width: Self.maxWidth, height: Self.maxHeight)
+        minSize = NSSize(width: 320, height: Constants.minDrawerHeight)
+        maxSize = NSSize(width: 10_000, height: Constants.maxDrawerHeight)
+        syncSharingType()
     }
 
-    private func setupContent<Content: View>(_ contentView: Content, width: CGFloat, height: CGFloat) {
+    private func setupContent<Content: View>(_ contentView: Content, size: NSSize) {
         let hosting = KeyAcceptingHostingView(rootView: contentView)
-        hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        hosting.frame = NSRect(origin: .zero, size: size)
         hosting.autoresizingMask = [.width, .height]
         self.contentView = hosting
         self.hostingView = hosting
     }
 
-    override var initialFirstResponder: NSView? {
-        get { hostingView }
-        set { }
+    private func setupSettingsBindings() {
+        SettingsManager.shared.$showDuringScreenSharing
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncSharingType()
+            }
+            .store(in: &cancellables)
     }
 
-    // MARK: - Show/Hide
+    private func syncSharingType() {
+        sharingType = SettingsManager.shared.showDuringScreenSharing ? .readOnly : .none
+    }
+
+    override var initialFirstResponder: NSView? {
+        get { hostingView }
+        set {}
+    }
+
+    // MARK: - Show / Hide
 
     func showPanel() {
-        previousApp = NSWorkspace.shared.frontmostApplication
-        positionNearMouse()
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousApp = frontmost
+        }
+
+        syncSharingType()
+        visibilityToken += 1
+
+        let targetFrame = currentDockedFrame()
+        let startFrame = targetFrame.offsetBy(dx: 0, dy: -Self.slideOffset)
+
+        setFrame(startFrame, display: false)
+        alphaValue = 0
         makeKeyAndOrderFront(nil)
 
         if let hosting = hostingView {
             makeFirstResponder(hosting)
         }
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.showAnimationDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            self.animator().setFrame(targetFrame, display: true)
+            self.animator().alphaValue = 1
+        }
     }
 
     func hidePanel() {
-        savePosition()
-        orderOut(nil)
-        activatePreviousApp()
+        let appToActivate = previousApp
         previousApp = nil
-    }
 
-    private func activatePreviousApp() {
-        guard let app = previousApp else { return }
-        app.activate(options: .activateIgnoringOtherApps)
-    }
-
-    // MARK: - Positioning
-
-    private func positionNearMouse() {
-        let mouseLocation = NSEvent.mouseLocation
-
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main else {
+        guard isVisible else {
+            orderOut(nil)
             return
         }
 
-        let screenFrame = screen.visibleFrame
-        let panelWidth = frame.width
-        let panelHeight = frame.height
+        visibilityToken += 1
+        let token = visibilityToken
+        let hiddenFrame = frame.offsetBy(dx: 0, dy: -Self.slideOffset)
 
-        var x = mouseLocation.x
-        var y = mouseLocation.y - panelHeight
-
-        x = max(screenFrame.minX, min(x, screenFrame.maxX - panelWidth))
-        y = max(screenFrame.minY, min(y, screenFrame.maxY - panelHeight))
-
-        setFrameOrigin(NSPoint(x: x, y: y))
-    }
-
-    private func centerOnScreen() {
-        guard let screen = NSScreen.main else { return }
-        let screenFrame = screen.visibleFrame
-        let x = screenFrame.midX - frame.width / 2
-        let y = screenFrame.midY - frame.height / 2
-        setFrameOrigin(NSPoint(x: x, y: y))
-    }
-
-    // MARK: - Position Persistence
-
-    private func savePosition() {
-        UserDefaults.standard.set(frame.origin.x, forKey: Self.positionXKey)
-        UserDefaults.standard.set(frame.origin.y, forKey: Self.positionYKey)
-        UserDefaults.standard.set(frame.width, forKey: Self.widthKey)
-        UserDefaults.standard.set(frame.height, forKey: Self.heightKey)
-    }
-
-    private func restorePosition() {
-        let savedX = UserDefaults.standard.object(forKey: Self.positionXKey) as? CGFloat
-        let savedY = UserDefaults.standard.object(forKey: Self.positionYKey) as? CGFloat
-
-        if let x = savedX, let y = savedY {
-            setFrameOrigin(NSPoint(x: x, y: y))
-
-            if let screen = NSScreen.main, !screen.visibleFrame.intersects(frame) {
-                centerOnScreen()
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Self.hideAnimationDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            self.animator().setFrame(hiddenFrame, display: true)
+            self.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.visibilityToken == token else { return }
+                self.orderOut(nil)
+                self.alphaValue = 1
+                self.activateApp(appToActivate)
             }
-        } else {
-            centerOnScreen()
+        })
+    }
+
+    private func activateApp(_ app: NSRunningApplication?) {
+        guard let app else { return }
+        app.activate()
+    }
+
+    // MARK: - Bottom Drawer Geometry & Resizing
+
+    static func dockedFrame(for screenVisibleFrame: NSRect, desiredHeight: CGFloat) -> NSRect {
+        let clampedHeight = desiredHeight.clamped(to: Constants.minDrawerHeight...Constants.maxDrawerHeight)
+        let inset = Constants.drawerHorizontalInset
+        let width = max(320, screenVisibleFrame.width - (inset * 2))
+        return NSRect(
+            x: screenVisibleFrame.minX + inset,
+            y: screenVisibleFrame.minY + Constants.drawerBottomInset,
+            width: width,
+            height: clampedHeight
+        )
+    }
+
+    static func activeScreen() -> NSScreen? {
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    private func currentDockedFrame(forHeight height: CGFloat? = nil) -> NSRect {
+        let screenFrame = (Self.activeScreen() ?? screen)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let targetHeight = height ?? CGFloat(SettingsManager.shared.drawerHeight)
+        return Self.dockedFrame(for: screenFrame, desiredHeight: targetHeight)
+    }
+
+    func updateDrawerHeight(_ newHeight: CGFloat) {
+        let clamped = newHeight.clamped(to: Constants.minDrawerHeight...Constants.maxDrawerHeight)
+        if abs(SettingsManager.shared.drawerHeight - Double(clamped)) > 0.01 {
+            SettingsManager.shared.drawerHeight = Double(clamped)
         }
+
+        let targetScreen = screen ?? Self.activeScreen()
+        let screenVisibleFrame = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let updatedFrame = Self.dockedFrame(for: screenVisibleFrame, desiredHeight: clamped)
+        setFrame(updatedFrame, display: true, animate: false)
     }
 
     // MARK: - Overrides
-
-    override func mouseDragged(with event: NSEvent) {
-        super.mouseDragged(with: event)
-        savePosition()
-    }
-
-    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
-        super.setFrame(frameRect, display: flag)
-        savePosition()
-    }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }

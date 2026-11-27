@@ -10,6 +10,26 @@ class StatusBarController {
     private var clipboardMonitor: ClipboardMonitor
     private var cancellables = Set<AnyCancellable>()
 
+    // MARK: - Exposed Panel Properties & Controls
+
+    var previousAppName: String? {
+        panel?.previousAppName
+    }
+
+    var targetApplication: NSRunningApplication? {
+        panel?.targetApplication
+    }
+
+    var isPanelVisible: Bool {
+        panel?.isVisible ?? false
+    }
+
+    func updateDrawerHeight(_ height: CGFloat) {
+        panel.updateDrawerHeight(height)
+    }
+
+    // MARK: - Initialization
+
     init(historyManager: ClipboardHistoryManager, clipboardMonitor: ClipboardMonitor) {
         self.historyManager = historyManager
         self.clipboardMonitor = clipboardMonitor
@@ -33,18 +53,39 @@ class StatusBarController {
                 self?.showPanel()
             }
             .store(in: &cancellables)
+
+        clipboardMonitor.$isPaused
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isPaused in
+                self?.updateStatusItemIcon(isPaused: isPaused)
+            }
+            .store(in: &cancellables)
     }
+
+    // MARK: - Status Item
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Pesto Clipboard")
-            button.image?.isTemplate = true
             button.action = #selector(statusItemClicked)
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            updateStatusItemIcon(isPaused: clipboardMonitor.isPaused)
         }
+    }
+
+    private func updateStatusItemIcon(isPaused: Bool) {
+        guard let button = statusItem?.button else { return }
+        let symbolName = isPaused ? "pause.rectangle" : "doc.on.clipboard"
+        let description = isPaused
+            ? String(localized: "Pesto Clipboard (Paused)")
+            : String(localized: "Pesto Clipboard")
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)
+            ?? NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: description)
+        image?.isTemplate = true
+        button.image = image
+        button.alphaValue = isPaused ? 0.65 : 1.0
     }
 
     @objc private func statusItemClicked() {
@@ -57,28 +98,118 @@ class StatusBarController {
         }
     }
 
-    private func showMenu() {
+    // MARK: - Context Menu
+
+    func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
+        let settings = SettingsManager.shared
 
-        menu.addItem(NSMenuItem(title: String(localized: "Show Clipboard"), action: #selector(showClipboardAction), keyEquivalent: ""))
+        let showItem = NSMenuItem(
+            title: String(localized: "Show Clipboard"),
+            action: #selector(showClipboardAction),
+            keyEquivalent: ""
+        )
+        let pasteStackItem = NSMenuItem(
+            title: String(localized: "Open Paste Stack"),
+            action: #selector(openPasteStackAction),
+            keyEquivalent: ""
+        )
+        let newTextItem = NSMenuItem(
+            title: String(localized: "New Text Item..."),
+            action: #selector(newTextItemAction),
+            keyEquivalent: ""
+        )
+
+        menu.addItem(showItem)
+        menu.addItem(pasteStackItem)
+        menu.addItem(newTextItem)
         menu.addItem(NSMenuItem.separator())
 
-        menu.addItem(NSMenuItem(title: String(localized: "Preferences"), action: #selector(showPreferencesAction), keyEquivalent: ","))
-        menu.addItem(NSMenuItem(title: String(localized: "About Pesto Clipboard"), action: #selector(showAboutAction), keyEquivalent: ""))
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: String(localized: "Quit"), action: #selector(quitAction), keyEquivalent: "q"))
+        let pauseItem = NSMenuItem(
+            title: String(localized: "Pause Clipboard"),
+            action: #selector(togglePauseAction),
+            keyEquivalent: ""
+        )
+        pauseItem.state = clipboardMonitor.isPaused ? .on : .off
 
-        for item in menu.items {
+        let plainTextItem = NSMenuItem(
+            title: String(localized: "Plain Text Mode"),
+            action: #selector(togglePlainTextModeAction),
+            keyEquivalent: ""
+        )
+        plainTextItem.state = settings.plainTextMode ? .on : .off
+
+        let compactModeItem = NSMenuItem(
+            title: String(localized: "Compact Mode"),
+            action: #selector(toggleCompactModeAction),
+            keyEquivalent: ""
+        )
+        compactModeItem.state = settings.compactMode ? .on : .off
+
+        menu.addItem(pauseItem)
+        menu.addItem(plainTextItem)
+        menu.addItem(compactModeItem)
+        menu.addItem(NSMenuItem.separator())
+
+        let settingsItem = NSMenuItem(
+            title: String(localized: "Settings..."),
+            action: #selector(showPreferencesAction),
+            keyEquivalent: ","
+        )
+        let aboutItem = NSMenuItem(
+            title: String(localized: "About"),
+            action: #selector(showAboutAction),
+            keyEquivalent: ""
+        )
+        let quitItem = NSMenuItem(
+            title: String(localized: "Quit"),
+            action: #selector(quitAction),
+            keyEquivalent: "q"
+        )
+
+        menu.addItem(settingsItem)
+        menu.addItem(aboutItem)
+        menu.addItem(quitItem)
+
+        for item in menu.items where !item.isSeparatorItem {
             item.target = self
         }
 
+        return menu
+    }
+
+    private func showMenu() {
+        let menu = buildContextMenu()
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
     }
 
+    // MARK: - Menu Actions
+
     @objc private func showClipboardAction() {
         showPanel()
+    }
+
+    @objc private func openPasteStackAction() {
+        AppEventBus.shared.togglePasteStack()
+    }
+
+    @objc private func newTextItemAction() {
+        showPanel()
+        AppEventBus.shared.openNewTextItem()
+    }
+
+    @objc private func togglePauseAction() {
+        clipboardMonitor.togglePause()
+    }
+
+    @objc private func togglePlainTextModeAction() {
+        SettingsManager.shared.plainTextMode.toggle()
+    }
+
+    @objc private func toggleCompactModeAction() {
+        SettingsManager.shared.compactMode.toggle()
     }
 
     @objc private func showPreferencesAction() {
@@ -88,12 +219,14 @@ class StatusBarController {
 
     @objc private func showAboutAction() {
         NSApp.orderFrontStandardAboutPanel(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     @objc private func quitAction() {
         NSApp.terminate(nil)
     }
+
+    // MARK: - Panel Lifecycle
 
     private func setupPanel() {
         let historyView = HistoryView(
@@ -113,6 +246,14 @@ class StatusBarController {
     private func setupEventMonitor() {
         eventMonitorManager = EventMonitorManager(panel: panel) { [weak self] in
             self?.hidePanel()
+        }
+    }
+
+    func handleGlobalHotkey() {
+        if panel.isVisible && SettingsManager.shared.cyclePinboardsOnRepeatShortcut {
+            AppEventBus.shared.cycleNextPinboard()
+        } else {
+            togglePopover()
         }
     }
 
