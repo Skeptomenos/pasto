@@ -1,8 +1,10 @@
 import CoreData
+import Darwin
 import os
 
 struct PersistenceController {
     static let shared = PersistenceController()
+    private static let sharedManagedObjectModel: NSManagedObjectModel = createManagedObjectModel()
 
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Pasto",
@@ -14,8 +16,7 @@ struct PersistenceController {
 
     init(inMemory: Bool = false) {
         self.isInMemory = inMemory
-        let model = Self.createManagedObjectModel()
-        container = NSPersistentContainer(name: "Pasto", managedObjectModel: model)
+        container = NSPersistentContainer(name: "Pasto", managedObjectModel: Self.sharedManagedObjectModel)
 
         let description = container.persistentStoreDescriptions.first
         if inMemory {
@@ -89,7 +90,15 @@ struct PersistenceController {
         }
     }
 
-    private static func storeURL() -> URL {
+    static func storeURL() -> URL {
+        if let rawPtr = Darwin.getenv("PASTO_STORE_PATH") {
+            let override = String(cString: rawPtr)
+            if !override.isEmpty {
+                let url = URL(fileURLWithPath: override)
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                return url
+            }
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let appFolder = appSupport.appendingPathComponent("Pasto", isDirectory: true)
         try? FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)

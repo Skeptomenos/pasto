@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222A42"/>
+      <stop offset="100%" stop-color="#0D101C"/>
+    </linearGradient>
+    <linearGradient id="coral" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF584C"/>
+      <stop offset="100%" stop-color="#DE2A23"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFC61E"/>
+      <stop offset="100%" stop-color="#F08606"/>
+    </linearGradient>
+    <linearGradient id="cardSurface" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F0F4FC"/>
+    </linearGradient>
+    <linearGradient id="blueHeader" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#26A0FF"/>
+      <stop offset="100%" stop-color="#0872F0"/>
+    </linearGradient>
+    <clipPath id="heroClip">
+      <rect x="304" y="268" width="416" height="508" rx="78"/>
+    </clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="3"/>
+  <g transform="translate(350 532) rotate(-15)">
+    <rect x="-170" y="-212" width="340" height="424" rx="64" fill="url(#coral)" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="2.5"/>
+  </g>
+  <g transform="translate(674 532) rotate(15)">
+    <rect x="-170" y="-212" width="340" height="424" rx="64" fill="url(#amber)" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="2.5"/>
+  </g>
+  <g clip-path="url(#heroClip)">
+    <rect x="304" y="268" width="416" height="508" rx="78" fill="url(#cardSurface)"/>
+    <rect x="304" y="268" width="416" height="120" fill="url(#blueHeader)"/>
+    <rect x="344" y="317" width="136" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.94"/>
+    <circle cx="667" cy="328" r="15" fill="#FFFFFF" fill-opacity="0.94"/>
+    <path d="M420 676 V486 Q420 468 438 468 H542 A68 68 0 0 1 542 604 H478 V676 Q478 694 460 694 H438 Q420 694 420 676 Z M478 516 V556 H540 A20 20 0 0 0 540 516 Z" fill="#161E31" fill-rule="evenodd"/>
+    <circle cx="628" cy="734" r="9.5" fill="#FF453A"/>
+    <circle cx="655" cy="734" r="9.5" fill="#FF9F0A"/>
+    <circle cx="682" cy="734" r="9.5" fill="#30D158"/>
+  </g>
+  <rect x="304" y="268" width="416" height="508" rx="78" fill="none" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="2"/>
+</svg>

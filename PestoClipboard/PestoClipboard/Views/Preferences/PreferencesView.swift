@@ -38,6 +38,24 @@ struct PreferencesView: View {
         HStack(spacing: 0) {
             // Custom native-styled sidebar (avoids NSOutlineView selection vibrancy glitches)
             VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 9) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Pasto")
+                            .font(.system(size: 13.5, weight: .bold))
+                        Text("Visual Clipboard")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 2)
+                .padding(.bottom, 10)
+
                 ForEach(PreferenceTab.allCases, id: \.self) { tab in
                     let isSelected = selectedTab == tab
                     Button {
@@ -108,6 +126,15 @@ struct PreferencesView: View {
 
 struct GeneralSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
+    @State private var cliInstallStatus: String?
+
+    private var cliSymlinkPath: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/pasto")
+    }
+
+    private var isCLIInstalled: Bool {
+        FileManager.default.fileExists(atPath: cliSymlinkPath)
+    }
 
     var body: some View {
         ScrollView {
@@ -161,6 +188,36 @@ struct GeneralSettingsView: View {
                     }
                 }
 
+                SettingsSection(title: "Command Line") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Button {
+                                installCLISymlink()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "terminal.fill")
+                                    Text(isCLIInstalled ? "Reinstall 'pasto' CLI" : "Install 'pasto' CLI")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+
+                            if let cliInstallStatus {
+                                Text(cliInstallStatus)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if isCLIInstalled {
+                                Label("Installed at ~/.local/bin/pasto", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
+                        }
+
+                        Text("Add, search, pin, copy, and paste clipboard items from any terminal or script via `pasto`.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 SettingsSection(title: "Setup") {
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
@@ -188,6 +245,25 @@ struct GeneralSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func installCLISymlink() {
+        let helperURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/pasto-cli")
+        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+            cliInstallStatus = "Bundled helper not found"
+            return
+        }
+        let binDir = (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin")
+        do {
+            try FileManager.default.createDirectory(atPath: binDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: cliSymlinkPath) {
+                try FileManager.default.removeItem(atPath: cliSymlinkPath)
+            }
+            try FileManager.default.createSymbolicLink(atPath: cliSymlinkPath, withDestinationPath: helperURL.path)
+            cliInstallStatus = "Installed at ~/.local/bin/pasto"
+        } catch {
+            cliInstallStatus = "Failed: \(error.localizedDescription)"
+        }
     }
 }
 

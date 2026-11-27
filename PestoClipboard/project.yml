@@ -11,13 +11,11 @@ settings:
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
-    # Project-level settings from the original project (apply to all targets)
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     CLANG_CXX_LANGUAGE_STANDARD: "gnu++20"
     GCC_C_LANGUAGE_STANDARD: gnu17
-    # The original set these Swift flags on both the app and test targets
     SWIFT_APPROACHABLE_CONCURRENCY: YES
     SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
 
@@ -37,11 +35,6 @@ targets:
     entitlements:
       path: PestoClipboard/PestoClipboard.entitlements
       properties:
-        # Sandbox stays off: shipped v0.3.5 binaries were signed without
-        # entitlements, so all existing user data lives at the unsandboxed
-        # ~/Library/Application Support/PestoClipboard/ path. Enabling the
-        # sandbox moves the app into a fresh container and users see an
-        # empty history. Requires a data migration before turning back on.
         com.apple.security.app-sandbox: false
     settings:
       base:
@@ -61,6 +54,43 @@ targets:
         STRING_CATALOG_GENERATE_SYMBOLS: YES
     dependencies:
       - package: KeyboardShortcuts
+      - target: PastoCLI
+        embed: false
+    postBuildScripts:
+      - name: Embed Pasto CLI Helper
+        inputFiles:
+          - "${BUILT_PRODUCTS_DIR}/pasto-cli"
+        outputFiles:
+          - "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/pasto-cli"
+        script: |
+          cp -f "${BUILT_PRODUCTS_DIR}/pasto-cli" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/pasto-cli"
+          chmod +x "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/pasto-cli"
+
+  PastoCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: PastoCLI
+      - path: PestoClipboard/Models
+        excludes:
+          - ClipboardItemDecorator.swift
+      - path: PestoClipboard/Utilities
+      - path: PestoClipboard/Services/CLI
+      - path: PestoClipboard/Services/AccessibilityHelper.swift
+      - path: PestoClipboard/Services/ClipboardHistoryManager.swift
+      - path: PestoClipboard/Services/ClipboardMonitor.swift
+      - path: PestoClipboard/Services/MetadataEnrichmentService.swift
+      - path: PestoClipboard/Services/PasteHelper.swift
+      - path: PestoClipboard/Services/PasteStackManager.swift
+      - path: PestoClipboard/Services/SettingsManager.swift
+      - path: PestoClipboard/Services/SourceAppHelper.swift
+      - path: PestoClipboard/Services/ThumbnailGenerator.swift
+    settings:
+      base:
+        PRODUCT_NAME: "pasto-cli"
+        PRODUCT_MODULE_NAME: PastoCLI
+        PRODUCT_BUNDLE_IDENTIFIER: com.pasto.cli
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
 
   PestoClipboardTests:
     type: bundle.unit-test
@@ -80,6 +110,7 @@ schemes:
   PestoClipboard:
     build:
       targets:
+        PastoCLI: all
         PestoClipboard: all
         PestoClipboardTests: [test]
     run:

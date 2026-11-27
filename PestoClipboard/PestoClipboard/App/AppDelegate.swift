@@ -7,6 +7,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var clipboardMonitor: ClipboardMonitor?
     private var historyManager: ClipboardHistoryManager?
+    private var ipcExecutor: PastoCommandExecutor?
+    private var ipcServer: PastoIPCServer?
     private var cancellables = Set<AnyCancellable>()
 
     private static var isRunningTests: Bool {
@@ -58,6 +60,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if !isDemoShowcase {
             clipboardMonitor?.startMonitoring()
             historyManager?.startAutoDeleteTimer()
+            startCLIIPCServer()
         }
 
         setupGlobalHotkeys()
@@ -77,8 +80,46 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ipcServer?.stop()
         clipboardMonitor?.stopMonitoring()
         historyManager?.stopAutoDeleteTimer()
+    }
+
+    private func startCLIIPCServer() {
+        guard let historyManager else { return }
+        let socketURL = PastoSocketPaths.defaultSocketURL()
+        let executor = PastoCommandExecutor(
+            historyManager: historyManager,
+            pasteStackManager: .shared,
+            clipboardMonitor: clipboardMonitor,
+            backendMode: "ipc",
+            socketPath: socketURL.path,
+            storePath: PersistenceController.storeURL().path,
+            targetAppProvider: { [weak self] in
+                self?.statusBarController?.targetApplication
+            },
+            drawerControl: { [weak self] shouldShow in
+                if shouldShow {
+                    self?.statusBarController?.showPanel()
+                } else {
+                    self?.statusBarController?.hidePanel()
+                }
+            }
+        )
+        self.ipcExecutor = executor
+
+        let server = PastoIPCServer(socketURL: socketURL) { [weak executor] request in
+            guard let executor else {
+                return .failure("Pasto IPC executor unavailable")
+            }
+            return executor.execute(request)
+        }
+        do {
+            try server.start()
+            self.ipcServer = server
+        } catch {
+            print("⚠️ Failed to start Pasto CLI IPC socket server: \(error.localizedDescription)")
+        }
     }
 
     private func setupGlobalHotkeys() {

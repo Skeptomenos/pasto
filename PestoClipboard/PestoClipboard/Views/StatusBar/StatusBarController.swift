@@ -81,15 +81,27 @@ class StatusBarController {
 
     private func updateStatusItemIcon(isPaused: Bool) {
         guard let button = statusItem?.button else { return }
-        let symbolName = isPaused ? "pause.rectangle" : "doc.on.clipboard"
+        let assetName = isPaused ? "MenuBarIconPaused" : "MenuBarIcon"
+        let fallbackSymbol = isPaused ? "pause.rectangle" : "doc.on.clipboard"
         let description = isPaused
             ? String(localized: "Pasto (Paused)")
             : String(localized: "Pasto")
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)
-            ?? NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: description)
-        image?.isTemplate = true
+
+        let image: NSImage?
+        if let customImage = NSImage(named: NSImage.Name(assetName))?.copy() as? NSImage {
+            customImage.size = NSSize(width: 18, height: 18)
+            customImage.isTemplate = true
+            customImage.accessibilityDescription = description
+            image = customImage
+        } else {
+            let sfImage = NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: description)
+                ?? NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: description)
+            sfImage?.isTemplate = true
+            image = sfImage
+        }
+
         button.image = image
-        button.alphaValue = isPaused ? 0.65 : 1.0
+        button.alphaValue = isPaused ? 0.72 : 1.0
     }
 
     @objc private func statusItemClicked() {

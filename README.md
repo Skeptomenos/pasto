@@ -19,6 +19,45 @@
 - **Quick Look Preview (`Space`)** — Inspect full scrollable text/code, zoomable full-res images with one-click OCR text extraction, color format copy buttons (`HEX`/`RGB`/`HSL`), and live Left/Right arrow navigation.
 - **Paste Stack (`⇧⌘C`)** — Collect multiple copies into a floating sequential queue, drag to reorder, reverse order, paste one-by-one, or paste all at once.
 - **Compact Mode & Screen-Sharing Privacy** — Scale the bottom drawer down to switch automatically into Compact Mode, and toggle *"Show during screen sharing"* in Settings → Rules & Privacy to hide clipboard history from calls and recordings.
+- **`pasto` Command-Line Interface** — Add items from shell pipelines, search with Power Search filters, manage Pinboards, and copy/paste directly from any terminal or agent script (communicates over a fast local Unix domain socket with automatic offline Core Data fallback).
+
+## Command-Line Interface (`pasto`)
+
+`make install` installs `/Applications/Pasto.app` and links `~/.local/bin/pasto` (also installable from **Settings → General → Command Line**).
+
+```bash
+# Add text, piped stdin, images, or files (with optional title & Pinboard)
+pasto add "https://pasteapp.io" --title "Paste Reference" --pinboard "Useful Links"
+cat query.sql | pasto add --title "Analytics Query" --pinboard "Code Snippets"
+pasto add --image ./diagram.png --title "Architecture Diagram"
+pasto add --file ./report.pdf
+
+# List & Power Search (--kind, --app, --pinboard, --since, --pinned, --json)
+pasto list --limit 15
+pasto search "auth" --kind code --since week
+pasto list --pinboard "Code Snippets" --json
+
+# Read raw content to stdout for shell pipes (1 = newest item, or short ID / UUID)
+pasto get 1 | jq .
+pasto get 2 --ocr
+
+# Copy or Paste back into the active (or named) macOS app
+pasto copy 1 --plain
+pasto paste 1 --app Safari
+
+# Organize items & Pinboards
+pasto pin 1 "Important Notes" --create
+pasto unpin 1 "Important Notes"
+pasto rename 1 "Prod Deploy Command"
+pasto rm 5
+pasto pinboards list
+pasto pinboards create "Design Tokens" --color indigo
+
+# Sequential Paste Stack & daemon status
+pasto stack push 1 2 3
+pasto stack pop
+pasto status
+```
 
 ## Keyboard Shortcuts
 

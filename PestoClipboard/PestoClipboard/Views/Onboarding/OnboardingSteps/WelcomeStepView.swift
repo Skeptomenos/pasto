@@ -7,7 +7,13 @@ struct WelcomeStepView: View {
             miniDrawerPreview
                 .padding(.top, 4)
 
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 56, height: 56)
+                    .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 3)
+
                 Text("Welcome to Pasto")
                     .font(.title2)
                     .fontWeight(.bold)

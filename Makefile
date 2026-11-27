@@ -35,7 +35,11 @@ test: generate
 		-derivedDataPath $(BUILD_DIR)
 
 install: build
+	rm -rf "/Applications/$(APP_NAME).app"
 	cp -R "$(BUILD_DIR)/Build/Products/Release/$(APP_NAME).app" /Applications/
+	@mkdir -p "$(HOME)/.local/bin"
+	@ln -sf "/Applications/$(APP_NAME).app/Contents/MacOS/pasto-cli" "$(HOME)/.local/bin/pasto"
+	@echo "Installed /Applications/$(APP_NAME).app and linked $(HOME)/.local/bin/pasto"
 
 dmg: build
 	@echo "Creating DMG: $(DMG_NAME)"
