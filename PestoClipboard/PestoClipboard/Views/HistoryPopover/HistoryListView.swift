@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct HistoryListView: View {
@@ -17,8 +18,16 @@ struct HistoryListView: View {
                     )
                     .id(decorator.id)
                     .tag(decorator.id)
-                    .onTapGesture {
-                        viewModel.handleItemTap(at: index, onDismiss: onDismiss)
+                    .background {
+                        CardMouseClickBridge(leadingExclusionWidth: 30) { forcePlainText, clickCount, timestamp in
+                            viewModel.handleCardClick(
+                                at: index,
+                                now: timestamp,
+                                eventClickCount: clickCount,
+                                asPlainText: forcePlainText ? true : nil,
+                                onDismiss: onDismiss
+                            )
+                        }
                     }
                     .onAppear {
                         decorator.isVisible = true
@@ -57,8 +66,8 @@ struct HistoryListView: View {
                 viewModel.suppressScrollToTop = false
                 viewModel.adjustSelectionAfterItemsChange()
             }
-            .onChange(of: viewModel.selectedIndex) { _, newIndex in
-                scrollToSelected(index: newIndex, proxy: proxy)
+            .onChange(of: viewModel.selectionScrollTrigger) { _, _ in
+                scrollToSelected(index: viewModel.selectedIndex, proxy: proxy)
             }
         }
     }

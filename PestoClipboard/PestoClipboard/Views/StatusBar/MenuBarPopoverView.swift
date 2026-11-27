@@ -15,21 +15,28 @@ struct MenuBarPopoverView: View {
     let onDismiss: () -> Void
     let onOpenDrawer: () -> Void
     let onSettings: () -> Void
+    var targetAppProvider: (() -> NSRunningApplication?)?
 
     init(
         historyManager: ClipboardHistoryManager,
         clipboardMonitor: ClipboardMonitor,
         onDismiss: @escaping () -> Void,
         onOpenDrawer: @escaping () -> Void,
-        onSettings: @escaping () -> Void
+        onSettings: @escaping () -> Void,
+        targetAppProvider: (() -> NSRunningApplication?)? = nil,
+        onPrepareForPaste: (() -> NSRunningApplication?)? = nil
     ) {
-        _viewModel = StateObject(wrappedValue: HistoryViewModel(
+        let vm = HistoryViewModel(
             historyManager: historyManager,
             clipboardMonitor: clipboardMonitor
-        ))
+        )
+        vm.targetAppProvider = targetAppProvider
+        vm.onPrepareForPaste = onPrepareForPaste
+        _viewModel = StateObject(wrappedValue: vm)
         self.onDismiss = onDismiss
         self.onOpenDrawer = onOpenDrawer
         self.onSettings = onSettings
+        self.targetAppProvider = targetAppProvider
     }
 
     var body: some View {
@@ -96,5 +103,25 @@ struct MenuBarPopoverView: View {
             )
         }
         .frame(width: 340, height: 440)
+        .onAppear {
+            viewModel.onPanelShow(previousAppName: targetAppProvider?()?.localizedName)
+        }
+        .onKeyPress(.upArrow) {
+            viewModel.moveSelection(by: -1)
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            viewModel.moveSelection(by: 1)
+            return .handled
+        }
+        .onKeyPress(keys: [.return]) { press in
+            let plain = press.modifiers.contains(.shift) || settings.plainTextMode
+            viewModel.activateSelectedItem(asPlainText: plain, onDismiss: onDismiss)
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            onDismiss()
+            return .handled
+        }
     }
 }

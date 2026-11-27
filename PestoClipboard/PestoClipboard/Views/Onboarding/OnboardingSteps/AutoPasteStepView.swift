@@ -81,7 +81,7 @@ struct AutoPasteStepView: View {
                 )
                 .onChange(of: pasteAutomatically) { _, newValue in
                     if newValue && !hasAccessibilityPermission {
-                        AccessibilityHelper.openAccessibilitySettings()
+                        AccessibilityHelper.requestPermission()
                         startPermissionPolling()
                     } else {
                         stopPermissionPolling()
@@ -116,6 +116,7 @@ struct AutoPasteStepView: View {
 
                 if pasteAutomatically && !hasAccessibilityPermission {
                     Button {
+                        AccessibilityHelper.requestPermission()
                         AccessibilityHelper.openAccessibilitySettings()
                         startPermissionPolling()
                     } label: {

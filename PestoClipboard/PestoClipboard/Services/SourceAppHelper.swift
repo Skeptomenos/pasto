@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Foundation
 
 /// Metadata captured from the frontmost macOS application when an item is copied.
 public struct SourceAppInfo: Equatable, Sendable {
@@ -22,6 +23,10 @@ final class SourceAppHelper {
 
     private var iconCache: [String: NSImage] = [:]
     private var colorCache: [String: String] = [:]
+    private var workspaceObserver: NSObjectProtocol?
+
+    /// Most recently active external (non-Pasto) application.
+    private(set) var lastActiveExternalApp: NSRunningApplication?
 
     /// Curated Paste-authentic header colors for common macOS & developer apps.
     private static let curatedAppColors: [String: String] = [
@@ -68,17 +73,69 @@ final class SourceAppHelper {
         "net.whatsapp.WhatsApp": "#25D366"
     ]
 
-    private init() {}
+    private init() {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           !Self.isCurrentProcess(front),
+           !front.isTerminated {
+            lastActiveExternalApp = front
+        }
+
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  !app.isTerminated,
+                  !Self.isCurrentProcess(app) else {
+                return
+            }
+            MainActor.assumeIsolated {
+                self?.lastActiveExternalApp = app
+            }
+        }
+    }
+
+    static func isCurrentProcess(_ app: NSRunningApplication) -> Bool {
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            return true
+        }
+        if let myBundleID = Bundle.main.bundleIdentifier,
+           app.bundleIdentifier == myBundleID {
+            return true
+        }
+        return false
+    }
+
+    /// Resolves the external target application to paste into, never returning Pasto itself.
+    func resolveTargetApplication(preferred: NSRunningApplication? = nil) -> NSRunningApplication? {
+        if let preferred, !preferred.isTerminated, !Self.isCurrentProcess(preferred) {
+            lastActiveExternalApp = preferred
+            return preferred
+        }
+        if let front = NSWorkspace.shared.frontmostApplication,
+           !front.isTerminated,
+           !Self.isCurrentProcess(front) {
+            lastActiveExternalApp = front
+            return front
+        }
+        if let cached = lastActiveExternalApp,
+           !cached.isTerminated,
+           !Self.isCurrentProcess(cached) {
+            return cached
+        }
+        return nil
+    }
 
     /// Captures the active source application at the moment the clipboard changes.
     func captureFrontmostApp() -> SourceAppInfo? {
         guard let frontApp = NSWorkspace.shared.frontmostApplication else { return nil }
 
-        // Ignore Pesto itself if our panel or preferences happened to be active
-        if let myBundleID = Bundle.main.bundleIdentifier,
-           frontApp.bundleIdentifier == myBundleID {
+        // Ignore Pasto itself if our panel or preferences happened to be active
+        if Self.isCurrentProcess(frontApp) {
             return nil
         }
+        lastActiveExternalApp = frontApp
 
         let bundleID = frontApp.bundleIdentifier
         let bundlePath = frontApp.bundleURL?.path

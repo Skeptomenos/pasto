@@ -205,24 +205,7 @@ final class PasteStackManager: ObservableObject {
     }
 
     private func activateAndSimulatePaste(targetApp: NSRunningApplication?) {
-        if let targetApp {
-            targetApp.activate(options: .activateIgnoringOtherApps)
-        }
-        guard AccessibilityHelper.hasPermission else { return }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + Constants.pasteSimulationDelay) {
-            let cmdFlag = CGEventFlags(rawValue: UInt64(CGEventFlags.maskCommand.rawValue) | 0x000008)
-            let source = CGEventSource(stateID: .combinedSessionState)
-            source?.setLocalEventsFilterDuringSuppressionState(
-                [.permitLocalMouseEvents, .permitSystemDefinedEvents],
-                state: .eventSuppressionStateSuppressionInterval
-            )
-            let keyDown = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: true)
-            let keyUp = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: false)
-            keyDown?.flags = cmdFlag
-            keyUp?.flags = cmdFlag
-            keyDown?.post(tap: .cgSessionEventTap)
-            keyUp?.post(tap: .cgSessionEventTap)
-        }
+        let resolvedTarget = SourceAppHelper.shared.resolveTargetApplication(preferred: targetApp)
+        PasteHelper.activateAndSimulatePaste(targetApp: resolvedTarget)
     }
 }

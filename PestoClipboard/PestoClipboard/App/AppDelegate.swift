@@ -47,6 +47,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         SettingsManager.shared.configure(historyManager: historyManager!)
         clipboardMonitor = ClipboardMonitor(historyManager: historyManager!)
+        _ = SourceAppHelper.shared
 
         // Initialize status bar & bottom Paste drawer
         statusBarController = StatusBarController(
@@ -162,32 +163,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let text = rawText, !text.isEmpty else { return }
 
         PasteHelper.writePlainText(text, to: pasteboard)
-        statusBarController?.closeMiniPopover()
-        statusBarController?.hidePanel()
+        let targetApp = statusBarController?.dismissPanelForPaste()
+            ?? statusBarController?.dismissMiniPopoverForPaste()
+            ?? SourceAppHelper.shared.resolveTargetApplication()
 
         if SettingsManager.shared.soundEffectsEnabled {
             NSSound(named: "Pop")?.play()
         }
 
-        guard AccessibilityHelper.hasPermission else { return }
-        if let targetApp = statusBarController?.targetApplication, NSApp.isActive {
-            targetApp.activate(options: .activateIgnoringOtherApps)
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + Constants.pasteSimulationDelay) {
-            let cmdFlag = CGEventFlags(rawValue: UInt64(CGEventFlags.maskCommand.rawValue) | 0x000008)
-            let source = CGEventSource(stateID: .combinedSessionState)
-            source?.setLocalEventsFilterDuringSuppressionState(
-                [.permitLocalMouseEvents, .permitSystemDefinedEvents],
-                state: .eventSuppressionStateSuppressionInterval
-            )
-            let keyDown = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: true)
-            let keyUp = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: false)
-            keyDown?.flags = cmdFlag
-            keyUp?.flags = cmdFlag
-            keyDown?.post(tap: .cgSessionEventTap)
-            keyUp?.post(tap: .cgSessionEventTap)
-        }
+        PasteHelper.activateAndSimulatePaste(targetApp: targetApp)
     }
 
     private func setupPasteStackBindings() {

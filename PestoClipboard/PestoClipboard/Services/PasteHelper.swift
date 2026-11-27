@@ -1,4 +1,6 @@
 import AppKit
+import CoreGraphics
+import Foundation
 
 /// Helper for writing clipboard items to the pasteboard
 /// Extracted for testability
@@ -120,5 +122,108 @@ struct PasteHelper {
     /// Checks if a pasteboard contains only plain text (no RTF)
     static func pasteboardHasOnlyPlainText(_ pasteboard: NSPasteboard) -> Bool {
         return pasteboard.string(forType: .string) != nil && pasteboard.data(forType: .rtf) == nil
+    }
+
+    static var isRunningTests: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestBundlePath"] != nil
+            || env["XCTestSessionIdentifier"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
+
+    static func activateExternalApp(_ app: NSRunningApplication) {
+        guard !app.isTerminated, !SourceAppHelper.isCurrentProcess(app) else { return }
+        if let currentApp = NSApp, currentApp.isActive {
+            currentApp.yieldActivation(to: app)
+        }
+        app.activate(options: .activateIgnoringOtherApps)
+    }
+
+    static func postCommandVKeystroke() {
+        guard !isRunningTests else { return }
+        let cmdFlag = CGEventFlags(rawValue: UInt64(CGEventFlags.maskCommand.rawValue) | 0x000008)
+        let source = CGEventSource(stateID: .combinedSessionState)
+        source?.setLocalEventsFilterDuringSuppressionState(
+            [.permitLocalMouseEvents, .permitSystemDefinedEvents],
+            state: .eventSuppressionStateSuppressionInterval
+        )
+        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: true)
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: false)
+        keyDown?.flags = cmdFlag
+        keyUp?.flags = cmdFlag
+        keyDown?.post(tap: .cgSessionEventTap)
+        keyUp?.post(tap: .cgSessionEventTap)
+    }
+
+    static func activateAndSimulatePaste(
+        targetApp: NSRunningApplication?,
+        delay: TimeInterval = Constants.pasteSimulationDelay,
+        hasPermission: () -> Bool = { AccessibilityHelper.hasPermission },
+        requestPermission: () -> Void = {
+            guard !isRunningTests else { return }
+            AccessibilityHelper.requestPermission()
+        },
+        activateApp: @escaping (NSRunningApplication) -> Void = { app in
+            guard !isRunningTests else { return }
+            activateExternalApp(app)
+        },
+        postKeystroke: @escaping () -> Void = {
+            postCommandVKeystroke()
+        }
+    ) {
+        if let targetApp, !targetApp.isTerminated {
+            activateApp(targetApp)
+        }
+
+        guard hasPermission() else {
+            requestPermission()
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            waitForActivationAndPost(
+                targetApp: targetApp,
+                remainingRetries: 4,
+                didRetry: false,
+                activateApp: activateApp,
+                postKeystroke: postKeystroke
+            )
+        }
+    }
+
+    private static func waitForActivationAndPost(
+        targetApp: NSRunningApplication?,
+        remainingRetries: Int,
+        didRetry: Bool,
+        activateApp: @escaping (NSRunningApplication) -> Void,
+        postKeystroke: @escaping () -> Void
+    ) {
+        if !isRunningTests,
+           let targetApp,
+           !targetApp.isTerminated,
+           !SourceAppHelper.isCurrentProcess(targetApp),
+           !targetApp.isActive,
+           remainingRetries > 0 {
+            activateApp(targetApp)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) {
+                waitForActivationAndPost(
+                    targetApp: targetApp,
+                    remainingRetries: remainingRetries - 1,
+                    didRetry: true,
+                    activateApp: activateApp,
+                    postKeystroke: postKeystroke
+                )
+            }
+            return
+        }
+
+        if didRetry && !isRunningTests {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
+                postKeystroke()
+            }
+        } else {
+            postKeystroke()
+        }
     }
 }

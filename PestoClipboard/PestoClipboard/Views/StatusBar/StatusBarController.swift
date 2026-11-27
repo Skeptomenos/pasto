@@ -6,6 +6,7 @@ class StatusBarController {
     private var statusItem: NSStatusItem!
     private var panel: FloatingPanel!
     private var miniPopover: NSPopover?
+    private var miniPopoverTargetApp: NSRunningApplication?
     private var eventMonitorManager: EventMonitorManager?
     private var historyManager: ClipboardHistoryManager
     private var clipboardMonitor: ClipboardMonitor
@@ -14,11 +15,18 @@ class StatusBarController {
     // MARK: - Exposed Panel Properties & Controls
 
     var previousAppName: String? {
-        panel?.previousAppName
+        targetApplication?.localizedName
     }
 
     var targetApplication: NSRunningApplication? {
-        panel?.targetApplication
+        if isPanelVisible {
+            return panel?.targetApplication
+        }
+        if miniPopover?.isShown == true {
+            return SourceAppHelper.shared.resolveTargetApplication(preferred: miniPopoverTargetApp)
+        }
+        return panel?.targetApplication
+            ?? SourceAppHelper.shared.resolveTargetApplication(preferred: miniPopoverTargetApp)
     }
 
     var isPanelVisible: Bool {
@@ -262,6 +270,12 @@ class StatusBarController {
             },
             previousAppNameProvider: { [weak self] in
                 self?.previousAppName
+            },
+            targetAppProvider: { [weak self] in
+                self?.targetApplication
+            },
+            onPrepareForPaste: { [weak self] in
+                self?.dismissPanelForPaste()
             }
         )
 
@@ -301,11 +315,26 @@ class StatusBarController {
         panel.hidePanel()
     }
 
+    @discardableResult
+    func dismissPanelForPaste() -> NSRunningApplication? {
+        QuickLookWindowController.shared.close()
+        return panel.hidePanelForPaste()
+    }
+
+    @discardableResult
+    func dismissMiniPopoverForPaste() -> NSRunningApplication? {
+        let target = SourceAppHelper.shared.resolveTargetApplication(preferred: miniPopoverTargetApp)
+        miniPopoverTargetApp = nil
+        miniPopover?.performClose(nil)
+        return target
+    }
+
     func toggleMiniPopover() {
         if let popover = miniPopover, popover.isShown {
             closeMiniPopover()
             return
         }
+        miniPopoverTargetApp = SourceAppHelper.shared.resolveTargetApplication()
         hidePanel()
         historyManager.fetchItems()
 
@@ -318,7 +347,13 @@ class StatusBarController {
                 clipboardMonitor: clipboardMonitor,
                 onDismiss: { [weak self] in self?.closeMiniPopover() },
                 onOpenDrawer: { [weak self] in self?.showPanel() },
-                onSettings: { [weak self] in self?.showPreferencesAction() }
+                onSettings: { [weak self] in self?.showPreferencesAction() },
+                targetAppProvider: { [weak self] in
+                    SourceAppHelper.shared.resolveTargetApplication(preferred: self?.miniPopoverTargetApp)
+                },
+                onPrepareForPaste: { [weak self] in
+                    self?.dismissMiniPopoverForPaste()
+                }
             )
             p.contentSize = NSSize(width: 340, height: 440)
             p.contentViewController = NSHostingController(rootView: content)
@@ -332,6 +367,7 @@ class StatusBarController {
     }
 
     func closeMiniPopover() {
+        miniPopoverTargetApp = nil
         miniPopover?.performClose(nil)
     }
 

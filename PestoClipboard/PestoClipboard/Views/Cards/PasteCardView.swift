@@ -11,6 +11,8 @@ struct PasteCardView: View {
     var searchQuery: String = ""
     var onSelect: () -> Void = {}
     var onActivate: () -> Void = {}
+    var onCardClick: ((_ forcePlainText: Bool, _ clickCount: Int, _ timestamp: TimeInterval) -> Bool)? = nil
+    var dragItemProvider: (() -> NSItemProvider)? = nil
 
     @State private var isHovered: Bool = false
     @Environment(\.colorScheme) private var colorScheme
@@ -91,17 +93,23 @@ struct PasteCardView: View {
                 isHovered = hovering
             }
         }
-        .onTapGesture(count: 2) {
-            onActivate()
-        }
-        .simultaneousGesture(
-            TapGesture(count: 1).onEnded {
-                onSelect()
+        .background {
+            if let onCardClick {
+                CardMouseClickBridge(onLeftMouseDown: onCardClick)
             }
-        )
+        }
+        .modifier(OptionalCardDragModifier(dragItemProvider: dragItemProvider))
+        .modifier(LegacyCardTapFallbackModifier(
+            isEnabled: onCardClick == nil,
+            onSelect: onSelect,
+            onActivate: onActivate
+        ))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityDescription)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction {
+            onActivate()
+        }
     }
 
     static func headerSubtitle(sourceAppName: String?, createdAt: Date, isCompact: Bool) -> String {
@@ -260,5 +268,127 @@ struct PasteCardView: View {
     private var accessibilityDescription: String {
         let appPart = decorator.sourceAppName.map { " from \($0)" } ?? ""
         return "\(decorator.headerTitle)\(appPart), \(decorator.previewText)"
+    }
+}
+
+private struct OptionalCardDragModifier: ViewModifier {
+    let dragItemProvider: (() -> NSItemProvider)?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let dragItemProvider {
+            content.onDrag(dragItemProvider)
+        } else {
+            content
+        }
+    }
+}
+
+private struct LegacyCardTapFallbackModifier: ViewModifier {
+    let isEnabled: Bool
+    let onSelect: () -> Void
+    let onActivate: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .onTapGesture(count: 2, perform: onActivate)
+                .simultaneousGesture(TapGesture(count: 1).onEnded { onSelect() })
+        } else {
+            content
+        }
+    }
+}
+
+/// Native AppKit mouse-click monitor for cards/rows that also host SwiftUI `.onDrag`.
+/// SwiftUI's `TapGesture(count: 1)` ignores `NSEvent.clickCount == 2`, and `.onTapGesture(count: 2)`
+/// is invalidated when `.onDrag` + `isSelected` mutate on Click #1. Observing `.leftMouseDown`
+/// at the AppKit level gives 0ms single-click selection, rock-solid double-click paste, and
+/// untouched pass-through for `.onDrag` and context menus.
+struct CardMouseClickBridge: NSViewRepresentable {
+    var leadingExclusionWidth: CGFloat = 0
+    var onLeftMouseDown: (_ shiftHeld: Bool, _ clickCount: Int, _ timestamp: TimeInterval) -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(leadingExclusionWidth: leadingExclusionWidth, onLeftMouseDown: onLeftMouseDown)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.leadingExclusionWidth = leadingExclusionWidth
+        context.coordinator.onLeftMouseDown = onLeftMouseDown
+        context.coordinator.attach(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.leadingExclusionWidth = leadingExclusionWidth
+        context.coordinator.onLeftMouseDown = onLeftMouseDown
+        context.coordinator.attach(to: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator {
+        var leadingExclusionWidth: CGFloat
+        var onLeftMouseDown: (_ shiftHeld: Bool, _ clickCount: Int, _ timestamp: TimeInterval) -> Bool
+        private weak var anchorView: NSView?
+        private var eventMonitor: Any?
+
+        init(
+            leadingExclusionWidth: CGFloat,
+            onLeftMouseDown: @escaping (_ shiftHeld: Bool, _ clickCount: Int, _ timestamp: TimeInterval) -> Bool
+        ) {
+            self.leadingExclusionWidth = leadingExclusionWidth
+            self.onLeftMouseDown = onLeftMouseDown
+        }
+
+        func attach(to view: NSView) {
+            anchorView = view
+            guard eventMonitor == nil else { return }
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+                guard let self else { return event }
+                return self.handleMouseDown(event)
+            }
+        }
+
+        func detach() {
+            if let monitor = eventMonitor {
+                NSEvent.removeMonitor(monitor)
+                eventMonitor = nil
+            }
+            anchorView = nil
+        }
+
+        private func handleMouseDown(_ event: NSEvent) -> NSEvent? {
+            guard let view = anchorView,
+                  let window = view.window,
+                  window.isVisible,
+                  event.window === window,
+                  !event.modifierFlags.contains(.control) else {
+                return event
+            }
+
+            var rect = view.convert(view.bounds, to: nil)
+            if leadingExclusionWidth > 0 {
+                rect.origin.x += leadingExclusionWidth
+                rect.size.width = max(0, rect.size.width - leadingExclusionWidth)
+            }
+            if let clipView = view.enclosingScrollView?.contentView {
+                let clipRect = clipView.convert(clipView.bounds, to: nil)
+                rect = rect.intersection(clipRect)
+            }
+            guard !rect.isNull, !rect.isEmpty, rect.contains(event.locationInWindow) else {
+                return event
+            }
+
+            let shiftHeld = event.modifierFlags.contains(.shift)
+            let didPasteAndDismiss = onLeftMouseDown(shiftHeld, event.clickCount, event.timestamp)
+            return didPasteAndDismiss ? nil : event
+        }
     }
 }

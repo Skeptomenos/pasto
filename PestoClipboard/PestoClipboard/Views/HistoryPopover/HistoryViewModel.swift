@@ -48,8 +48,20 @@ class HistoryViewModel: ObservableObject {
     /// Name of the frontmost app that Paste will paste back into (e.g., "Safari", "Mail", "Xcode").
     @Published var targetApplicationName: String?
 
-    // Internal state for scroll behavior
+    // Internal state for scroll & click behavior
     var suppressScrollToTop: Bool = false
+    var pasteboard: NSPasteboard = .general
+    var targetAppProvider: (() -> NSRunningApplication?)?
+    var onPrepareForPaste: (() -> NSRunningApplication?)?
+    var pasteSimulator: ((NSRunningApplication?) -> Void)?
+
+    /// Incremented only on keyboard / filter / tab navigation so mouse single-clicks
+    /// never scroll the clicked card out from under the pointer before a double-click's 2nd click.
+    @Published private(set) var selectionScrollTrigger: Int = 0
+
+    private var lastClickedItemID: UUID?
+    private var lastClickTimestamp: TimeInterval = 0
+    private var lastPastedTimestamp: TimeInterval = 0
 
     // MARK: - Decorator Cache
 
@@ -231,11 +243,13 @@ class HistoryViewModel: ObservableObject {
     func selectClipboardTab() {
         selectedPinboard = nil
         selectedIndex = filteredItems.isEmpty ? -1 : 0
+        selectionScrollTrigger += 1
     }
 
     func selectPinboard(_ pinboard: Pinboard?) {
         selectedPinboard = pinboard
         selectedIndex = filteredItems.isEmpty ? -1 : 0
+        selectionScrollTrigger += 1
     }
 
     func selectNextPinboard() {
@@ -281,6 +295,7 @@ class HistoryViewModel: ObservableObject {
         isSearchActive = false
         historyManager.fetchItems()
         selectedIndex = filteredItems.isEmpty ? -1 : 0
+        selectionScrollTrigger += 1
     }
 
     func clearAllFilters() {
@@ -310,6 +325,7 @@ class HistoryViewModel: ObservableObject {
         if itemToPreview != nil, let nextItem = selectedItem {
             itemToPreview = nextItem
         }
+        selectionScrollTrigger += 1
     }
 
     func adjustSelectionAfterItemsChange() {
@@ -355,19 +371,23 @@ class HistoryViewModel: ObservableObject {
 
     // MARK: - Clipboard Actions
 
-    func copyToClipboard(_ item: ClipboardItem) {
+    func copyToClipboard(_ item: ClipboardItem, asPlainText: Bool = false) {
         PasteHelper.writeToClipboard(
             item: item,
-            pasteboard: NSPasteboard.general,
-            asPlainText: false
+            pasteboard: pasteboard,
+            asPlainText: asPlainText
         )
         historyManager.moveToTop(item)
     }
 
     func pasteItem(_ item: ClipboardItem, asPlainText: Bool, onDismiss: () -> Void) {
+        let resolvedTargetApp = onPrepareForPaste?()
+            ?? targetAppProvider?()
+            ?? SourceAppHelper.shared.resolveTargetApplication()
+
         PasteHelper.writeToClipboard(
             item: item,
-            pasteboard: NSPasteboard.general,
+            pasteboard: pasteboard,
             asPlainText: asPlainText
         )
 
@@ -378,8 +398,9 @@ class HistoryViewModel: ObservableObject {
         historyManager.moveToTop(item)
         itemToPreview = nil
         selectedIndex = 0
+        resetClickTracking()
         onDismiss()
-        simulatePaste()
+        simulatePaste(into: resolvedTargetApp)
     }
 
     func pasteSelectedItem(asPlainText: Bool, onDismiss: () -> Void) {
@@ -393,28 +414,12 @@ class HistoryViewModel: ObservableObject {
         pasteItem(filteredItems[index], asPlainText: asPlainText, onDismiss: onDismiss)
     }
 
-    private func simulatePaste() {
-        guard AccessibilityHelper.hasPermission else {
-            print("⚠️ Paste failed: No accessibility permission")
+    private func simulatePaste(into targetApp: NSRunningApplication?) {
+        if let pasteSimulator {
+            pasteSimulator(targetApp)
             return
         }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + Constants.pasteSimulationDelay) {
-            let cmdFlag = CGEventFlags(rawValue: UInt64(CGEventFlags.maskCommand.rawValue) | 0x000008)
-
-            let source = CGEventSource(stateID: .combinedSessionState)
-            source?.setLocalEventsFilterDuringSuppressionState(
-                [.permitLocalMouseEvents, .permitSystemDefinedEvents],
-                state: .eventSuppressionStateSuppressionInterval
-            )
-
-            let keyDown = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: true)
-            let keyUp = CGEvent(keyboardEventSource: source, virtualKey: Constants.vKeyCode, keyDown: false)
-            keyDown?.flags = cmdFlag
-            keyUp?.flags = cmdFlag
-            keyDown?.post(tap: .cgSessionEventTap)
-            keyUp?.post(tap: .cgSessionEventTap)
-        }
+        PasteHelper.activateAndSimulatePaste(targetApp: targetApp)
     }
 
     // MARK: - Delete Actions
@@ -440,12 +445,89 @@ class HistoryViewModel: ObservableObject {
 
     // MARK: - Item Tap & Double-Tap Handlers
 
+    func resetClickTracking() {
+        lastClickedItemID = nil
+        lastClickTimestamp = 0
+    }
+
+    func resetAllClickState() {
+        lastClickedItemID = nil
+        lastClickTimestamp = 0
+        lastPastedTimestamp = 0
+    }
+
     func selectCard(at index: Int) {
         guard index >= 0, index < filteredItems.count else { return }
         selectedIndex = index
         if itemToPreview != nil {
             itemToPreview = filteredItems[index]
         }
+    }
+
+    /// Handles a mouse click on a card/row: immediate 0ms selection on single-click,
+    /// and explicit paste into the active app on double-click (immune to `.onDrag` conflicts).
+    /// - Returns: `true` if recognized as a double-click (pasted), `false` if single-click (selected).
+    @discardableResult
+    func handleCardClick(
+        at index: Int,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        doubleClickInterval: TimeInterval = NSEvent.doubleClickInterval,
+        eventClickCount: Int? = NSApp?.currentEvent?.clickCount,
+        asPlainText: Bool? = nil,
+        onDismiss: () -> Void
+    ) -> Bool {
+        guard index >= 0, index < filteredItems.count else { return false }
+        let item = filteredItems[index]
+
+        let recentlyPasted =
+            lastPastedTimestamp > 0
+            && now >= lastPastedTimestamp
+            && (now - lastPastedTimestamp) <= doubleClickInterval
+
+        if recentlyPasted && (eventClickCount ?? 1) >= 3 {
+            selectCard(at: index)
+            return false
+        }
+
+        let isSameItemWithinInterval =
+            lastClickedItemID == item.id
+            && lastClickTimestamp > 0
+            && now >= lastClickTimestamp
+            && (now - lastClickTimestamp) <= doubleClickInterval
+
+        let isCoalescedSystemDoubleClick =
+            (eventClickCount ?? 1) == 2
+            && !recentlyPasted
+            && (lastClickedItemID == nil
+                || lastClickedItemID == item.id
+                || (now - lastClickTimestamp) > doubleClickInterval)
+
+        if isSameItemWithinInterval || isCoalescedSystemDoubleClick {
+            lastPastedTimestamp = now
+            handleCardDoubleClick(at: index, asPlainText: asPlainText, onDismiss: onDismiss)
+            return true
+        }
+
+        lastClickedItemID = item.id
+        lastClickTimestamp = now
+        selectCard(at: index)
+        return false
+    }
+
+    /// Explicit double-click action: always pastes the item into the target app right now,
+    /// even when `settings.pasteAutomatically` is disabled.
+    func handleCardDoubleClick(at index: Int, asPlainText: Bool? = nil, onDismiss: () -> Void) {
+        guard index >= 0, index < filteredItems.count else { return }
+        resetClickTracking()
+        selectedIndex = index
+        let item = filteredItems[index]
+        let plain = asPlainText ?? settings.plainTextMode
+        pasteItem(item, asPlainText: plain, onDismiss: onDismiss)
+    }
+
+    func activateSelectedItem(asPlainText: Bool? = nil, onDismiss: () -> Void) {
+        guard selectedIndex >= 0, selectedIndex < filteredItems.count else { return }
+        handleItemActivate(at: selectedIndex, asPlainText: asPlainText, onDismiss: onDismiss)
     }
 
     func handleItemActivate(at index: Int, asPlainText: Bool? = nil, onDismiss: () -> Void) {
@@ -457,7 +539,8 @@ class HistoryViewModel: ObservableObject {
         if settings.pasteAutomatically {
             pasteItem(item, asPlainText: plain, onDismiss: onDismiss)
         } else {
-            copyToClipboard(item)
+            copyToClipboard(item, asPlainText: plain)
+            resetClickTracking()
             onDismiss()
         }
     }
@@ -470,6 +553,7 @@ class HistoryViewModel: ObservableObject {
     // MARK: - Panel Events
 
     func onPanelShow(previousAppName: String? = nil) {
+        resetClickTracking()
         if let previousAppName {
             targetApplicationName = previousAppName
         }
@@ -479,6 +563,7 @@ class HistoryViewModel: ObservableObject {
         if !filteredItems.isEmpty && (selectedIndex < 0 || selectedIndex >= filteredItems.count) {
             selectedIndex = 0
         }
+        selectionScrollTrigger += 1
     }
 
     func clearError() {

@@ -101,7 +101,19 @@ struct CardCarouselView: View {
                                         viewModel.selectCard(at: index)
                                     },
                                     onActivate: {
-                                        viewModel.handleItemActivate(at: index, onDismiss: onDismiss)
+                                        viewModel.handleCardDoubleClick(at: index, onDismiss: onDismiss)
+                                    },
+                                    onCardClick: { forcePlainText, clickCount, timestamp in
+                                        viewModel.handleCardClick(
+                                            at: index,
+                                            now: timestamp,
+                                            eventClickCount: clickCount,
+                                            asPlainText: forcePlainText ? true : nil,
+                                            onDismiss: onDismiss
+                                        )
+                                    },
+                                    dragItemProvider: {
+                                        PasteDragSession.makeItemProvider(for: decorator)
                                     }
                                 )
                                 .id(decorator.id)
@@ -116,9 +128,6 @@ struct CardCarouselView: View {
                                             decorator.cleanupImages()
                                         }
                                     }
-                                }
-                                .onDrag {
-                                    PasteDragSession.makeItemProvider(for: decorator)
                                 }
                                 .contextMenu {
                                     CardContextMenu(
@@ -138,8 +147,8 @@ struct CardCarouselView: View {
                     .onAppear {
                         scrollToSelectedOrLeading(proxy: proxy, animated: false)
                     }
-                    .onChange(of: viewModel.selectedIndex) { _, newIndex in
-                        scrollToSelected(index: newIndex, proxy: proxy)
+                    .onChange(of: viewModel.selectionScrollTrigger) { _, _ in
+                        scrollToSelected(index: viewModel.selectedIndex, proxy: proxy)
                     }
                     .onChange(of: viewModel.filteredDecorators) { oldDecorators, newDecorators in
                         if !viewModel.suppressScrollToTop,
@@ -193,8 +202,9 @@ struct CardCarouselView: View {
     private func scrollToSelected(index: Int, proxy: ScrollViewProxy) {
         let decorators = viewModel.filteredDecorators
         guard index >= 0, index < decorators.count else { return }
+        let anchor: UnitPoint = (index == 0) ? .leading : .center
         withAnimation(.easeOut(duration: 0.18)) {
-            proxy.scrollTo(decorators[index].id, anchor: .center)
+            proxy.scrollTo(decorators[index].id, anchor: anchor)
         }
     }
 }

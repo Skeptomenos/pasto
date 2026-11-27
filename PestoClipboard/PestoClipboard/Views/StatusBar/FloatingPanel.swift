@@ -24,11 +24,11 @@ class FloatingPanel: NSPanel {
     // MARK: - Exposed Target App Properties
 
     var previousAppName: String? {
-        previousApp?.localizedName
+        targetApplication?.localizedName
     }
 
     var targetApplication: NSRunningApplication? {
-        previousApp
+        SourceAppHelper.shared.resolveTargetApplication(preferred: previousApp)
     }
 
     // MARK: - Initialization
@@ -94,9 +94,8 @@ class FloatingPanel: NSPanel {
     // MARK: - Show / Hide
 
     func showPanel() {
-        if let frontmost = NSWorkspace.shared.frontmostApplication,
-           frontmost.bundleIdentifier != Bundle.main.bundleIdentifier {
-            previousApp = frontmost
+        if let resolved = SourceAppHelper.shared.resolveTargetApplication(preferred: nil) {
+            previousApp = resolved
         }
 
         syncSharingType()
@@ -149,9 +148,21 @@ class FloatingPanel: NSPanel {
         })
     }
 
+    /// Synchronously orders out the drawer panel (0ms) so it immediately releases key-window focus
+    /// before activating the target app and posting synthetic `⌘V`.
+    @discardableResult
+    func hidePanelForPaste() -> NSRunningApplication? {
+        let appToActivate = targetApplication
+        previousApp = nil
+        visibilityToken += 1
+        orderOut(nil)
+        alphaValue = 1
+        return appToActivate
+    }
+
     private func activateApp(_ app: NSRunningApplication?) {
         guard let app else { return }
-        app.activate()
+        PasteHelper.activateExternalApp(app)
     }
 
     // MARK: - Bottom Drawer Geometry & Resizing
@@ -204,6 +215,7 @@ class FloatingPanel: NSPanel {
 
 class KeyAcceptingHostingView<Content: View>: NSHostingView<Content> {
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // Workaround for a Swift optimizer crash (EarlyPerfInliner /
     // isCallerAndCalleeLayoutConstraintsCompatible) when inlining into this

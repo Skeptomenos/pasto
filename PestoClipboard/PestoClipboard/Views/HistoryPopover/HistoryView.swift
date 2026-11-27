@@ -24,12 +24,17 @@ struct HistoryView: View {
         onDismiss: @escaping () -> Void,
         onSettings: @escaping () -> Void,
         onResizeHeight: ((CGFloat) -> Void)? = nil,
-        previousAppNameProvider: (() -> String?)? = nil
+        previousAppNameProvider: (() -> String?)? = nil,
+        targetAppProvider: (() -> NSRunningApplication?)? = nil,
+        onPrepareForPaste: (() -> NSRunningApplication?)? = nil
     ) {
-        _viewModel = StateObject(wrappedValue: HistoryViewModel(
+        let vm = HistoryViewModel(
             historyManager: historyManager,
             clipboardMonitor: clipboardMonitor
-        ))
+        )
+        vm.targetAppProvider = targetAppProvider
+        vm.onPrepareForPaste = onPrepareForPaste
+        _viewModel = StateObject(wrappedValue: vm)
         self.onDismiss = onDismiss
         self.onSettings = onSettings
         self.onResizeHeight = onResizeHeight
@@ -51,7 +56,7 @@ struct HistoryView: View {
                 onSettings: onSettings,
                 onResizeHeight: onResizeHeight,
                 onSubmitSearch: {
-                    viewModel.pasteSelectedItem(
+                    viewModel.activateSelectedItem(
                         asPlainText: settings.plainTextMode,
                         onDismiss: onDismiss
                     )

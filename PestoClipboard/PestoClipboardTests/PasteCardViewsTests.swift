@@ -203,4 +203,257 @@ struct PasteCardViewsTests {
         carouselHost.layoutSubtreeIfNeeded()
         #expect(viewModel.filteredDecorators.count == 6)
     }
+
+    // MARK: - Double-Click Card to Paste & Focus-Restoration Tests
+
+    @Test func doubleClickPastesIntoTargetAppEvenWhenAutoPasteIsDisabledAndSingleClickDoesNotScroll() {
+        let (manager, _, viewModel) = createEnvironment()
+        let testPB = NSPasteboard.withUniqueName()
+        defer { testPB.releaseGlobally() }
+        viewModel.pasteboard = testPB
+
+        let first = manager.addTextItem("Older Snippet", rtfData: nil, sourceApp: nil)!
+        first.createdAt = Date().addingTimeInterval(-60)
+        let second = manager.addTextItem("Newest Snippet", rtfData: nil, sourceApp: nil)!
+        second.createdAt = Date()
+        try? manager.viewContext.save()
+        manager.fetchItems()
+
+        // Disable pasteAutomatically to verify explicit double-click still pastes!
+        let oldAutoPaste = viewModel.settings.pasteAutomatically
+        let oldPlainMode = viewModel.settings.plainTextMode
+        defer {
+            viewModel.settings.pasteAutomatically = oldAutoPaste
+            viewModel.settings.plainTextMode = oldPlainMode
+        }
+        viewModel.settings.pasteAutomatically = false
+        viewModel.settings.plainTextMode = false
+
+        var preparedCount = 0
+        var dismissedCount = 0
+        var simulatedTargets: [NSRunningApplication?] = []
+        let expectedApp = NSWorkspace.shared.runningApplications.first {
+            !SourceAppHelper.isCurrentProcess($0) && !$0.isTerminated
+        }
+
+        viewModel.onPrepareForPaste = {
+            preparedCount += 1
+            return expectedApp
+        }
+        viewModel.pasteSimulator = { app in
+            simulatedTargets.append(app)
+        }
+
+        let initialScrollTrigger = viewModel.selectionScrollTrigger
+
+        // 1. Single-click on card at index 1 selects immediately without scrolling or pasting
+        let didPasteOnFirstClick = viewModel.handleCardClick(
+            at: 1,
+            now: 100.0,
+            doubleClickInterval: 0.5,
+            eventClickCount: 1,
+            onDismiss: { dismissedCount += 1 }
+        )
+        #expect(!didPasteOnFirstClick)
+        #expect(viewModel.selectedIndex == 1)
+        #expect(viewModel.selectionScrollTrigger == initialScrollTrigger)
+        #expect(dismissedCount == 0)
+        #expect(simulatedTargets.isEmpty)
+
+        // 2. Second click on SAME card within doubleClickInterval pastes into target app!
+        let didPasteOnSecondClick = viewModel.handleCardClick(
+            at: 1,
+            now: 100.18,
+            doubleClickInterval: 0.5,
+            eventClickCount: 2,
+            onDismiss: { dismissedCount += 1 }
+        )
+        #expect(didPasteOnSecondClick)
+        #expect(preparedCount == 1)
+        #expect(dismissedCount == 1)
+        #expect(simulatedTargets.count == 1)
+        #expect(simulatedTargets.first??.processIdentifier == expectedApp?.processIdentifier)
+        #expect(testPB.string(forType: .string) == "Older Snippet")
+        #expect(manager.items.first?.id == first.id)
+
+        // 3. Third rapid click (triple-click) does NOT paste a second time
+        let didPasteOnThirdClick = viewModel.handleCardClick(
+            at: 0,
+            now: 100.28,
+            doubleClickInterval: 0.5,
+            eventClickCount: 3,
+            onDismiss: { dismissedCount += 1 }
+        )
+        #expect(!didPasteOnThirdClick)
+        #expect(simulatedTargets.count == 1)
+    }
+
+    @Test func rapidClicksAcrossDifferentCardsOrExpiredIntervalDoNotMisfireAsDoubleClick() {
+        let (manager, _, viewModel) = createEnvironment()
+        let testPB = NSPasteboard.withUniqueName()
+        defer { testPB.releaseGlobally() }
+        viewModel.pasteboard = testPB
+
+        let itemA = manager.addTextItem("Card A", rtfData: nil, sourceApp: nil)!
+        itemA.createdAt = Date()
+        let itemB = manager.addTextItem("Card B", rtfData: nil, sourceApp: nil)!
+        itemB.createdAt = Date().addingTimeInterval(-30)
+        try? manager.viewContext.save()
+        manager.fetchItems()
+
+        var pasteCount = 0
+        viewModel.pasteSimulator = { _ in pasteCount += 1 }
+
+        // Click Card A at t=10.0, then Card B at t=10.12 (even if macOS coalesced eventClickCount == 2)
+        #expect(!viewModel.handleCardClick(at: 0, now: 10.0, doubleClickInterval: 0.5, eventClickCount: 1, onDismiss: {}))
+        #expect(viewModel.selectedIndex == 0)
+        #expect(!viewModel.handleCardClick(at: 1, now: 10.12, doubleClickInterval: 0.5, eventClickCount: 2, onDismiss: {}))
+        #expect(viewModel.selectedIndex == 1)
+        #expect(pasteCount == 0)
+
+        // Click Card B again AFTER doubleClickInterval expired -> selects only, no paste
+        #expect(!viewModel.handleCardClick(at: 1, now: 10.80, doubleClickInterval: 0.5, eventClickCount: 1, onDismiss: {}))
+        #expect(pasteCount == 0)
+
+        // Shift + double-click forces plain text paste (strips RTF)
+        let attr = NSAttributedString(
+            string: "Styled Text",
+            attributes: [.foregroundColor: NSColor.systemRed]
+        )
+        let rtfData = try! attr.data(
+            from: NSRange(location: 0, length: attr.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        let rtfItem = manager.addTextItem("Styled Text", rtfData: rtfData, sourceApp: nil)!
+        rtfItem.createdAt = Date().addingTimeInterval(10)
+        try? manager.viewContext.save()
+        manager.fetchItems()
+
+        #expect(!viewModel.handleCardClick(at: 0, now: 20.0, doubleClickInterval: 0.5, eventClickCount: 1, asPlainText: true, onDismiss: {}))
+        #expect(viewModel.handleCardClick(at: 0, now: 20.15, doubleClickInterval: 0.5, eventClickCount: 2, asPlainText: true, onDismiss: {}))
+        #expect(pasteCount == 1)
+        #expect(testPB.string(forType: .string) == "Styled Text")
+        #expect(testPB.data(forType: .rtf) == nil)
+    }
+
+    @Test func floatingPanelHideForPasteReleasesWindowImmediatelyAndPasteHelperPromptsPermission() async throws {
+        let panel = FloatingPanel(contentView: Color.clear.frame(width: 400, height: 220))
+        panel.showPanel()
+        #expect(panel.isVisible)
+
+        // hidePanelForPaste must synchronously order out the window at t=0ms (no 120ms animation race)
+        _ = panel.hidePanelForPaste()
+        #expect(!panel.isVisible)
+        #expect(SourceAppHelper.isCurrentProcess(NSRunningApplication.current))
+
+        // Verify PasteHelper prompts permission when AXIsProcessTrusted is false
+        var didPromptPermission = false
+        var didPostKeystroke = false
+        PasteHelper.activateAndSimulatePaste(
+            targetApp: nil,
+            delay: 0.01,
+            hasPermission: { false },
+            requestPermission: { didPromptPermission = true },
+            activateApp: { _ in },
+            postKeystroke: { didPostKeystroke = true }
+        )
+        #expect(didPromptPermission)
+        #expect(!didPostKeystroke)
+
+        // Verify PasteHelper activates external app and posts Cmd+V when permission is granted
+        var activatedPID: pid_t?
+        let externalApp = NSWorkspace.shared.runningApplications.first {
+            !SourceAppHelper.isCurrentProcess($0) && !$0.isTerminated
+        }
+        PasteHelper.activateAndSimulatePaste(
+            targetApp: externalApp,
+            delay: 0.01,
+            hasPermission: { true },
+            requestPermission: { Issue.record("Should not request permission when already granted") },
+            activateApp: { app in activatedPID = app.processIdentifier },
+            postKeystroke: { didPostKeystroke = true }
+        )
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(activatedPID == externalApp?.processIdentifier)
+        #expect(didPostKeystroke)
+    }
+
+    @Test func realAppKitMouseDoubleClickThroughHostedPasteCardWithOnDragTriggersDoubleClickPaste() {
+        let (manager, _, viewModel) = createEnvironment()
+        let testPB = NSPasteboard.withUniqueName()
+        defer { testPB.releaseGlobally() }
+        viewModel.pasteboard = testPB
+
+        let cardItem = manager.addTextItem("Real Mouse Double Click Payload", rtfData: nil, sourceApp: nil)!
+        try? manager.viewContext.save()
+        manager.fetchItems()
+
+        var pasteCount = 0
+        var dismissCount = 0
+        viewModel.pasteSimulator = { _ in pasteCount += 1 }
+
+        let decorator = viewModel.filteredDecorators[0]
+        let cardView = PasteCardView(
+            decorator: decorator,
+            index: 1,
+            isSelected: false,
+            isCompact: false,
+            onCardClick: { forcePlain, clickCount, timestamp in
+                viewModel.handleCardClick(
+                    at: 0,
+                    now: timestamp,
+                    eventClickCount: clickCount,
+                    asPlainText: forcePlain ? true : nil,
+                    onDismiss: { dismissCount += 1 }
+                )
+            },
+            dragItemProvider: {
+                PasteDragSession.makeItemProvider(for: decorator)
+            }
+        )
+
+        let panel = FloatingPanel(contentView: cardView.frame(width: 240, height: 240))
+        panel.setFrame(NSRect(x: 100, y: 100, width: 240, height: 240), display: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.contentView?.layoutSubtreeIfNeeded()
+
+        let point = NSPoint(x: 120, y: 120)
+        let t0 = ProcessInfo.processInfo.systemUptime
+
+        // Dispatch real AppKit Click #1 (clickCount = 1) + Click #2 (clickCount = 2) through NSApp
+        for (clickNum, dt) in [(1, 0.0), (2, 0.10)] {
+            if let down = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: point,
+                modifierFlags: [],
+                timestamp: t0 + dt,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: clickNum * 2,
+                clickCount: clickNum,
+                pressure: 1.0
+            ),
+            let up = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: point,
+                modifierFlags: [],
+                timestamp: t0 + dt + 0.02,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: clickNum * 2 + 1,
+                clickCount: clickNum,
+                pressure: 0.0
+            ) {
+                NSApp.sendEvent(down)
+                NSApp.sendEvent(up)
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        panel.orderOut(nil)
+
+        #expect(pasteCount == 1)
+        #expect(dismissCount == 1)
+        #expect(testPB.string(forType: .string) == "Real Mouse Double Click Payload")
+        #expect(cardItem.textContent == "Real Mouse Double Click Payload")
+    }
 }

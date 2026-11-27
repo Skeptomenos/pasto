@@ -76,11 +76,11 @@ extension View {
                 }
                 return .handled
             }
-            // Return pastes (Shift+Return pastes as Plain Text)
+            // Return activates selected item (Shift+Return forces Plain Text)
             .onKeyPress(keys: [.return]) { press in
                 let plain = press.modifiers.contains(.shift) || viewModel.settings.plainTextMode
                 deferred {
-                    viewModel.pasteSelectedItem(
+                    viewModel.activateSelectedItem(
                         asPlainText: plain,
                         onDismiss: onDismiss
                     )

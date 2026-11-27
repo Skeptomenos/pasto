@@ -127,6 +127,7 @@ struct PreferencesView: View {
 struct GeneralSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @State private var cliInstallStatus: String?
+    @State private var hasAccessibilityPermission = AccessibilityHelper.hasPermission
 
     private var cliSymlinkPath: String {
         (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/pasto")
@@ -154,9 +155,29 @@ struct GeneralSettingsView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         SettingsToggle(
                             title: "Paste automatically",
-                            subtitle: "Paste directly into the active app when selecting a card",
+                            subtitle: "Paste directly into the active app when activating or double-clicking a card",
                             isOn: $settings.pasteAutomatically
                         )
+
+                        if !hasAccessibilityPermission {
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text("Accessibility permission is required to paste directly into active windows.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 8)
+                                Button("Grant Permission") {
+                                    AccessibilityHelper.requestPermission()
+                                    AccessibilityHelper.openAccessibilitySettings()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(10)
+                            .background(Color.orange.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
 
                         SettingsToggle(
                             title: "Plain text mode",
@@ -251,6 +272,12 @@ struct GeneralSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            hasAccessibilityPermission = AccessibilityHelper.hasPermission
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            hasAccessibilityPermission = AccessibilityHelper.hasPermission
+        }
     }
 
     private func installCLISymlink() {
