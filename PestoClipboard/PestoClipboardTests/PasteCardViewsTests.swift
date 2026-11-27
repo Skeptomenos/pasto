@@ -456,4 +456,29 @@ struct PasteCardViewsTests {
         #expect(testPB.string(forType: .string) == "Real Mouse Double Click Payload")
         #expect(cardItem.textContent == "Real Mouse Double Click Payload")
     }
+
+    @Test func openingSettingsFromDrawerKeepsSettingsVisibleAfterDrawerHideAnimationCompletes() async throws {
+        let panel = FloatingPanel(contentView: Color.clear.frame(width: 400, height: 220))
+        panel.showPanel()
+        #expect(panel.isVisible)
+
+        // Simulate clicking "..." -> "Settings..." in TopBarView
+        panel.hidePanel(restorePreviousApp: false)
+        PreferencesWindowController.shared.showPreferences()
+
+        let prefsWindow = PreferencesWindowController.shared.preferencesWindow
+        #expect(prefsWindow != nil)
+        #expect(prefsWindow?.isVisible == true)
+        #expect(FloatingPanel.hasOtherVisibleAppWindow(excluding: panel))
+
+        // Wait past FloatingPanel.hideAnimationDuration (120ms) to ensure completionHandler
+        // does not bury or close the Settings window
+        try await Task.sleep(nanoseconds: 220_000_000)
+
+        #expect(!panel.isVisible)
+        #expect(prefsWindow?.isVisible == true)
+        #expect(FloatingPanel.hasOtherVisibleAppWindow(excluding: panel))
+
+        prefsWindow?.close()
+    }
 }

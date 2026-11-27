@@ -240,13 +240,16 @@ class StatusBarController {
     }
 
     @objc private func showPreferencesAction() {
-        hidePanel()
+        closeMiniPopover()
+        hidePanel(restorePreviousApp: false)
         PreferencesWindowController.shared.showPreferences()
     }
 
     @objc private func showAboutAction() {
+        closeMiniPopover()
+        hidePanel(restorePreviousApp: false)
         NSApp.orderFrontStandardAboutPanel(nil)
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func quitAction() {
@@ -311,8 +314,8 @@ class StatusBarController {
         AppEventBus.shared.showHistoryPanel()
     }
 
-    func hidePanel() {
-        panel.hidePanel()
+    func hidePanel(restorePreviousApp: Bool = true) {
+        panel.hidePanel(restorePreviousApp: restorePreviousApp)
     }
 
     @discardableResult

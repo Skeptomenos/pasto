@@ -19,8 +19,17 @@ class PreferencesWindowController {
         if window == nil {
             createWindow()
         }
-        window?.makeKeyAndOrderFront(nil)
+        guard let targetWindow = window else { return }
         NSApp.activate(ignoringOtherApps: true)
+        targetWindow.orderFrontRegardless()
+        targetWindow.makeKeyAndOrderFront(nil)
+
+        // Reinforce key focus on the next runloop turn when invoked from an NSMenu inside a non-activating NSPanel.
+        DispatchQueue.main.async { [weak self] in
+            guard let activeWindow = self?.window, activeWindow.isVisible else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            activeWindow.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func createWindow() {
@@ -33,6 +42,7 @@ class PreferencesWindowController {
             defer: false
         )
         newWindow.title = String(localized: "Settings")
+        newWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         newWindow.contentView = NSHostingView(rootView: preferencesView)
         newWindow.center()
         newWindow.isReleasedWhenClosed = false

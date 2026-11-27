@@ -120,8 +120,8 @@ class FloatingPanel: NSPanel {
         }
     }
 
-    func hidePanel() {
-        let appToActivate = previousApp
+    func hidePanel(restorePreviousApp: Bool = true) {
+        let appToActivate = restorePreviousApp ? targetApplication : nil
         previousApp = nil
 
         guard isVisible else {
@@ -143,9 +143,27 @@ class FloatingPanel: NSPanel {
                 guard let self, self.visibilityToken == token else { return }
                 self.orderOut(nil)
                 self.alphaValue = 1
-                self.activateApp(appToActivate)
+                if restorePreviousApp,
+                   !Self.hasOtherVisibleAppWindow(excluding: self) {
+                    self.activateApp(appToActivate)
+                }
             }
         })
+    }
+
+    /// Returns `true` when Pasto has another visible titled window (such as Settings, Edit,
+    /// Rename, New Text Item, Onboarding, or About) so closing the drawer never hands focus
+    /// back to the previous external app and buries Pasto's own window.
+    static func hasOtherVisibleAppWindow(excluding excludedWindow: NSWindow?) -> Bool {
+        NSApp.windows.contains { window in
+            guard window !== excludedWindow,
+                  window.isVisible,
+                  window.alphaValue > 0,
+                  !(window is NSPanel && window.styleMask.contains(.nonactivatingPanel)) else {
+                return false
+            }
+            return window.styleMask.contains(.titled)
+        }
     }
 
     /// Synchronously orders out the drawer panel (0ms) so it immediately releases key-window focus
