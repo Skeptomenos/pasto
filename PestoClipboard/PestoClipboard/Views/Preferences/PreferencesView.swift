@@ -1,5 +1,6 @@
-import SwiftUI
+import AppKit
 import KeyboardShortcuts
+import SwiftUI
 import UniformTypeIdentifiers
 
 struct PreferencesView: View {
@@ -7,22 +8,28 @@ struct PreferencesView: View {
 
     enum PreferenceTab: String, CaseIterable {
         case general = "General"
-        case capture = "Capture"
-        case history = "History"
+        case shortcuts = "Shortcuts"
+        case pinboards = "Pinboards"
+        case rulesAndPrivacy = "Rules & Privacy"
+        case storage = "Storage"
 
         var icon: String {
             switch self {
             case .general: return "gearshape.fill"
-            case .capture: return "doc.on.clipboard"
-            case .history: return "clock.fill"
+            case .shortcuts: return "keyboard.fill"
+            case .pinboards: return "pin.fill"
+            case .rulesAndPrivacy: return "lock.shield.fill"
+            case .storage: return "internaldrive.fill"
             }
         }
 
         var localizedName: String {
             switch self {
             case .general: return String(localized: "General")
-            case .capture: return String(localized: "Capture")
-            case .history: return String(localized: "History")
+            case .shortcuts: return String(localized: "Shortcuts")
+            case .pinboards: return String(localized: "Pinboards")
+            case .rulesAndPrivacy: return String(localized: "Rules & Privacy")
+            case .storage: return String(localized: "Storage")
             }
         }
     }
@@ -36,7 +43,7 @@ struct PreferencesView: View {
                     .padding(.vertical, 4)
             }
             .listStyle(.sidebar)
-            .frame(width: 180)
+            .frame(width: 175)
 
             Divider()
 
@@ -45,19 +52,23 @@ struct PreferencesView: View {
                 switch selectedTab {
                 case .general:
                     GeneralSettingsView()
-                case .capture:
-                    CaptureSettingsView()
-                case .history:
-                    HistorySettingsView()
+                case .shortcuts:
+                    ShortcutsSettingsView()
+                case .pinboards:
+                    PinboardsSettingsView(historyManager: .shared)
+                case .rulesAndPrivacy:
+                    RulesPrivacySettingsView()
+                case .storage:
+                    StorageSettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 600, height: 450)
+        .frame(width: 640, height: 480)
     }
 }
 
-// MARK: - General Settings
+// MARK: - 1. General Settings
 
 struct GeneralSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
@@ -65,16 +76,6 @@ struct GeneralSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                // Hotkey Section
-                SettingsSection(title: "Keyboard Shortcut") {
-                    HStack {
-                        Text("Open Pesto Clipboard:")
-                        KeyboardShortcuts.Recorder(for: .openHistory)
-                        Spacer()
-                    }
-                }
-
-                // Startup Section
                 SettingsSection(title: "Startup") {
                     SettingsToggle(
                         title: "Launch at login",
@@ -86,25 +87,44 @@ struct GeneralSettingsView: View {
                     }
                 }
 
-                // Behavior Section
                 SettingsSection(title: "Behavior") {
-                    SettingsToggle(
-                        title: "Paste automatically",
-                        subtitle: "Paste immediately after selecting an item",
-                        isOn: $settings.pasteAutomatically
-                    )
+                    VStack(alignment: .leading, spacing: 14) {
+                        SettingsToggle(
+                            title: "Paste automatically",
+                            subtitle: "Paste directly into the active app when selecting a card",
+                            isOn: $settings.pasteAutomatically
+                        )
+
+                        SettingsToggle(
+                            title: "Plain text mode",
+                            subtitle: "Strip rich formatting when pasting text items",
+                            isOn: $settings.plainTextMode
+                        )
+
+                        SettingsToggle(
+                            title: "Sound effects",
+                            subtitle: "Play subtle audio feedback when pasting items",
+                            isOn: $settings.soundEffectsEnabled
+                        )
+                    }
                 }
 
-                // Appearance Section
                 SettingsSection(title: "Appearance") {
-                    SettingsToggle(
-                        title: "Transparent background",
-                        subtitle: "Use a glass effect for the clipboard panel",
-                        isOn: $settings.useTransparentBackground
-                    )
+                    VStack(alignment: .leading, spacing: 14) {
+                        SettingsToggle(
+                            title: "Transparent Liquid Glass drawer",
+                            subtitle: "Use a translucent frosted glass shelf for the bottom drawer",
+                            isOn: $settings.useTransparentBackground
+                        )
+
+                        SettingsToggle(
+                            title: "Compact mode",
+                            subtitle: "Show condensed cards to fit more items on screen",
+                            isOn: $settings.compactMode
+                        )
+                    }
                 }
 
-                // Setup Section
                 SettingsSection(title: "Setup") {
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
@@ -120,7 +140,7 @@ struct GeneralSettingsView: View {
                         }
                         .buttonStyle(.bordered)
 
-                        Text("Re-run the initial setup wizard to configure basic settings.")
+                        Text("Re-run the initial setup wizard to configure hotkeys and auto-paste.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -135,9 +155,340 @@ struct GeneralSettingsView: View {
     }
 }
 
-// MARK: - Capture Settings
+// MARK: - 2. Shortcuts Settings
 
-struct CaptureSettingsView: View {
+struct ShortcutsSettingsView: View {
+    @ObservedObject private var settings = SettingsManager.shared
+
+    private struct BuiltInShortcut: Identifiable {
+        let id = UUID()
+        let keys: String
+        let description: String
+    }
+
+    private let builtInShortcuts: [BuiltInShortcut] = [
+        BuiltInShortcut(keys: "⌘1–9", description: String(localized: "Quick Paste card 1–9")),
+        BuiltInShortcut(keys: "Space", description: String(localized: "Quick Look preview")),
+        BuiltInShortcut(keys: "⌘F", description: String(localized: "Power Search & filters")),
+        BuiltInShortcut(keys: "⌘[ / ⌘]", description: String(localized: "Switch Pinboards")),
+        BuiltInShortcut(keys: "⌘N", description: String(localized: "New Text Item")),
+        BuiltInShortcut(keys: "⌘E", description: String(localized: "Edit selected item")),
+        BuiltInShortcut(keys: "⌘R", description: String(localized: "Rename selected item")),
+        BuiltInShortcut(keys: "⇧↩", description: String(localized: "Paste as Plain Text"))
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                SettingsSection(title: "Global Shortcuts") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Text("Open Clipboard Drawer")
+                                .frame(width: 170, alignment: .leading)
+                            KeyboardShortcuts.Recorder(for: .openHistory)
+                            Spacer()
+                        }
+
+                        HStack {
+                            Text("Open Paste Stack")
+                                .frame(width: 170, alignment: .leading)
+                            KeyboardShortcuts.Recorder(for: .openPasteStack)
+                            Spacer()
+                        }
+
+                        Divider()
+                            .padding(.vertical, 2)
+
+                        SettingsToggle(
+                            title: "Cycle through Pinboards when pressing shortcut repeatedly",
+                            subtitle: "Pressing the Clipboard Drawer shortcut while open advances to the next Pinboard",
+                            isOn: $settings.cyclePinboardsOnRepeatShortcut
+                        )
+                    }
+                }
+
+                SettingsSection(title: "Built-in Paste Shortcuts") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(builtInShortcuts.enumerated()), id: \.element.id) { index, entry in
+                            HStack {
+                                Text(entry.description)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.primary)
+
+                                Spacer()
+
+                                Text(entry.keys)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.07))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+
+                            if index < builtInShortcuts.count - 1 {
+                                Divider()
+                                    .padding(.leading, 12)
+                            }
+                        }
+                    }
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                    )
+                }
+
+                Spacer()
+            }
+            .padding(24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+// MARK: - 3. Pinboards Settings
+
+struct PinboardsSettingsView: View {
+    @ObservedObject var historyManager: ClipboardHistoryManager
+
+    @State private var newPinboardName: String = ""
+    @State private var newPinboardColor: PinboardColor = .blue
+    @State private var editingPinboardID: UUID?
+    @State private var editingPinboardName: String = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SettingsSection(title: "Create Pinboard") {
+                    HStack(spacing: 10) {
+                        Menu {
+                            ForEach(PinboardColor.allCases) { color in
+                                Button {
+                                    newPinboardColor = color
+                                } label: {
+                                    HStack {
+                                        Text(color.displayName)
+                                        if color == newPinboardColor {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Circle()
+                                .fill(newPinboardColor.color)
+                                .frame(width: 14, height: 14)
+                                .padding(5)
+                                .background(Color.primary.opacity(0.06))
+                                .clipShape(Circle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help(String(localized: "Choose Pinboard color"))
+
+                        TextField(String(localized: "New pinboard name"), text: $newPinboardName)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit {
+                                addPinboard()
+                            }
+
+                        Button {
+                            addPinboard()
+                        } label: {
+                            Label("Add Pinboard", systemImage: "plus")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(newPinboardName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                SettingsSection(title: "Your Pinboards") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        VStack(spacing: 0) {
+                            if historyManager.pinboards.isEmpty {
+                                HStack {
+                                    Spacer()
+                                    VStack(spacing: 8) {
+                                        Image(systemName: "pin.slash")
+                                            .font(.system(size: 28))
+                                            .foregroundStyle(.tertiary)
+                                        Text("No Pinboards yet")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                        Text("Create a Pinboard above to organize favorite snippets, links, and templates.")
+                                            .font(.caption)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(.vertical, 28)
+                                    Spacer()
+                                }
+                            } else {
+                                ForEach(Array(historyManager.pinboards.enumerated()), id: \.element.id) { index, board in
+                                    pinboardRow(board: board, index: index, total: historyManager.pinboards.count)
+
+                                    if index < historyManager.pinboards.count - 1 {
+                                        Divider()
+                                            .padding(.leading, 12)
+                                    }
+                                }
+                            }
+                        }
+                        .background(Color(nsColor: .controlBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                        )
+
+                        Text("Deleting a Pinboard removes the board tab while keeping all items safely in your Clipboard history.")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Spacer()
+            }
+            .padding(24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func pinboardRow(board: Pinboard, index: Int, total: Int) -> some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(PinboardColor.allCases) { color in
+                    Button {
+                        historyManager.updatePinboardColor(board, colorHex: color.rawValue)
+                    } label: {
+                        HStack {
+                            Text(color.displayName)
+                            if board.pinboardColor == color {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Circle()
+                    .fill(board.swiftUIColor)
+                    .frame(width: 12, height: 12)
+                    .padding(4)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(String(localized: "Change Pinboard color"))
+
+            if editingPinboardID == board.id {
+                TextField(String(localized: "Pinboard name"), text: $editingPinboardName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        commitRename(for: board)
+                    }
+
+                Button {
+                    commitRename(for: board)
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    editingPinboardID = nil
+                } label: {
+                    Image(systemName: "xmark.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(board.name)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+
+                Text("\(board.itemCount)")
+                    .font(.system(size: 11, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(Capsule())
+
+                Spacer()
+
+                Button {
+                    editingPinboardID = board.id
+                    editingPinboardName = board.name
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "Rename Pinboard"))
+
+                Button {
+                    historyManager.movePinboard(from: index, to: index - 1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .disabled(index == 0)
+                .help(String(localized: "Move up"))
+
+                Button {
+                    historyManager.movePinboard(from: index, to: index + 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .disabled(index >= total - 1)
+                .help(String(localized: "Move down"))
+
+                Button(role: .destructive) {
+                    if editingPinboardID == board.id {
+                        editingPinboardID = nil
+                    }
+                    historyManager.deletePinboard(board)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "Delete Pinboard"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func addPinboard() {
+        let trimmed = newPinboardName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        historyManager.createPinboard(name: trimmed, colorHex: newPinboardColor.rawValue)
+        newPinboardName = ""
+    }
+
+    private func commitRename(for board: Pinboard) {
+        let trimmed = editingPinboardName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            historyManager.renamePinboard(board, newName: trimmed)
+        }
+        editingPinboardID = nil
+    }
+}
+
+// MARK: - 4. Rules & Privacy Settings
+
+struct RulesPrivacySettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @State private var showingAppPicker = false
     @State private var selectedApp: String?
@@ -145,9 +496,51 @@ struct CaptureSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                // Capture Types Section
-                SettingsSection(title: "Content Types") {
+                SettingsSection(title: "Screen Sharing Privacy") {
+                    SettingsToggle(
+                        title: "Show during screen sharing",
+                        subtitle: "Turn off to automatically hide the clipboard drawer, Quick Look, and Paste Stack from screen recordings and video calls",
+                        isOn: $settings.showDuringScreenSharing
+                    )
+                }
+
+                SettingsSection(title: "Sensitive Sources") {
                     VStack(alignment: .leading, spacing: 12) {
+                        Toggle(isOn: $settings.ignorePasswordManagers) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "lock.shield")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20)
+                                Text("Ignore password managers")
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+
+                        Text("When enabled, items copied from 1Password, Bitwarden, LastPass, and other password managers will not be saved.")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+
+                        Divider()
+                            .padding(.vertical, 4)
+
+                        Toggle(isOn: $settings.ignoreRemoteClipboard) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "laptopcomputer.and.iphone")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20)
+                                Text("Ignore Universal Clipboard")
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+
+                        Text("When enabled, items copied on other Macs or iOS devices via Universal Clipboard will not be saved.")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                SettingsSection(title: "Content Types") {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Choose what types of content to capture from the clipboard.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -160,63 +553,25 @@ struct CaptureSettingsView: View {
                     }
                 }
 
-                // Sources Section
-                SettingsSection(title: "Sources") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: $settings.ignoreRemoteClipboard) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "laptopcomputer.and.iphone")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20)
-                                Text("Ignore clipboard from other devices")
-                            }
-                        }
-                        .toggleStyle(.checkbox)
-
-                        Text("When enabled, items copied on other Macs or iOS devices via Universal Clipboard will not be saved.")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-
-                        Divider()
-                            .padding(.vertical, 4)
-
-                        Toggle(isOn: $settings.ignorePasswordManagers) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "lock.shield")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20)
-                                Text("Ignore password manager content")
-                            }
-                        }
-                        .toggleStyle(.checkbox)
-
-                        Text("When enabled, items copied from 1Password, Bitwarden, LastPass, and other password managers will not be saved.")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                // Ignored Applications Section
                 SettingsSection(title: "Ignored Applications") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Clipboard content from these applications will not be captured.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
-                        // App list
                         VStack(spacing: 0) {
                             if settings.ignoredApps.isEmpty {
                                 HStack {
                                     Spacer()
                                     VStack(spacing: 8) {
                                         Image(systemName: "app.dashed")
-                                            .font(.system(size: 32))
+                                            .font(.system(size: 30))
                                             .foregroundStyle(.tertiary)
                                         Text("No ignored applications")
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)
                                     }
-                                    .padding(.vertical, 32)
+                                    .padding(.vertical, 28)
                                     Spacer()
                                 }
                             } else {
@@ -229,7 +584,7 @@ struct CaptureSettingsView: View {
                                 Spacer()
                             }
                         }
-                        .frame(minHeight: 120, alignment: .top)
+                        .frame(minHeight: 110, alignment: .top)
                         .background(Color(nsColor: .controlBackgroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay(
@@ -237,7 +592,6 @@ struct CaptureSettingsView: View {
                                 .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                         )
 
-                        // Buttons
                         HStack(spacing: 8) {
                             Button {
                                 showingAppPicker = true
@@ -304,17 +658,16 @@ struct AppRow: View {
     }
 }
 
-// MARK: - History Settings
+// MARK: - 5. Storage Settings
 
-struct HistorySettingsView: View {
+struct StorageSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @State private var showingClearConfirmation = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                // History Limits Section
-                SettingsSection(title: "Limits") {
+                SettingsSection(title: "History Capacity") {
                     VStack(alignment: .leading, spacing: 16) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -337,13 +690,13 @@ struct HistorySettingsView: View {
                                 Spacer()
                             }
 
-                            Text("Reducing this limit will delete older items immediately.")
+                            Text("Reducing this limit will delete older unpinned items immediately.")
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
 
                         HStack {
-                            Text("Sort by:")
+                            Text("Sort order:")
                                 .frame(width: 120, alignment: .leading)
 
                             Picker("", selection: $settings.sortOrder) {
@@ -359,7 +712,6 @@ struct HistorySettingsView: View {
                     }
                 }
 
-                // Auto-Delete Section
                 SettingsSection(title: "Auto-Delete") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -377,13 +729,12 @@ struct HistorySettingsView: View {
                             Spacer()
                         }
 
-                        Text("Starred items are never automatically deleted.")
+                        Text("Pinned items in Pinboards are never automatically deleted.")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
                 }
 
-                // Danger Zone
                 SettingsSection(title: "Danger Zone") {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Clearing history cannot be undone.")
@@ -395,7 +746,7 @@ struct HistorySettingsView: View {
                         } label: {
                             HStack {
                                 Image(systemName: "trash.fill")
-                                Text("Clear All History")
+                                Text("Clear History")
                             }
                         }
                         .buttonStyle(.bordered)
@@ -409,10 +760,10 @@ struct HistorySettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .confirmationDialog("Clear History", isPresented: $showingClearConfirmation) {
-            Button("Clear History (Keep Starred)", role: .destructive) {
+            Button("Clear History (Keep Pinned)", role: .destructive) {
                 settings.clearHistory(includeStarred: false)
             }
-            Button("Clear Everything (Including Starred)", role: .destructive) {
+            Button("Clear Everything (Including Pinned)", role: .destructive) {
                 settings.clearHistory(includeStarred: true)
             }
             Button("Cancel", role: .cancel) { }

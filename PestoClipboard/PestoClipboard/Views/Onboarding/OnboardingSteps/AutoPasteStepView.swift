@@ -3,67 +3,104 @@ import SwiftUI
 struct AutoPasteStepView: View {
     @Binding var pasteAutomatically: Bool
     @Binding var launchAtLogin: Bool
+    @ObservedObject private var settings = SettingsManager.shared
     @State private var hasAccessibilityPermission = AccessibilityHelper.hasPermission
     @State private var permissionCheckTimer: Timer?
 
     var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "gearshape.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(Color.accentColor)
+        VStack(spacing: 18) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill((Color(hex: "#30D158") ?? .green).opacity(0.14))
+                    .frame(width: 60, height: 60)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#30D158") ?? .green)
+            }
 
-            Text("Preferences")
-                .font(.title2)
-                .fontWeight(.bold)
+            VStack(spacing: 6) {
+                Text("Final Touches")
+                    .font(.title2)
+                    .fontWeight(.bold)
 
-            Text("Configure how Pesto Clipboard behaves.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+                Text("Tune how the Paste drawer, Paste Stack, and privacy controls work for you.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
 
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 // Launch at Login toggle
                 Toggle(isOn: $launchAtLogin) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("Launch at login")
-                            .font(.body)
-                        Text("Start Pesto Clipboard when you log in")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Keep your clipboard history and Pinboards ready automatically")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.switch)
-                .padding(16)
+                .padding(14)
                 .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75)
+                )
                 .onChange(of: launchAtLogin) { _, newValue in
                     LaunchAtLoginManager.setLaunchAtLogin(newValue)
                 }
 
                 // Auto-paste toggle
                 Toggle(isOn: $pasteAutomatically) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Paste automatically")
-                            .font(.body)
-                        Text("Immediately paste after selecting an item")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Paste directly into active app")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Immediately paste cards and Paste Stack items on selection")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.switch)
-                .padding(16)
+                .padding(14)
                 .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75)
+                )
                 .onChange(of: pasteAutomatically) { _, newValue in
                     if newValue && !hasAccessibilityPermission {
-                        // Open System Settings to Accessibility pane
                         AccessibilityHelper.openAccessibilitySettings()
                         startPermissionPolling()
                     } else {
                         stopPermissionPolling()
                     }
                 }
+
+                // Screen sharing privacy toggle
+                Toggle(isOn: Binding(
+                    get: { !settings.showDuringScreenSharing },
+                    set: { settings.showDuringScreenSharing = !$0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Hide during screen sharing")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Keep your clipboard drawer private on video calls and recordings")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .padding(14)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75)
+                )
 
                 if pasteAutomatically && !hasAccessibilityPermission {
                     Button {
@@ -74,11 +111,11 @@ struct AutoPasteStepView: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Accessibility permission required")
+                                Text("Accessibility permission required for direct paste")
                                     .font(.caption)
                                     .fontWeight(.medium)
                                     .foregroundStyle(.primary)
-                                Text("Click to open System Settings")
+                                Text("Click to open System Settings → Privacy & Security → Accessibility")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -89,13 +126,14 @@ struct AutoPasteStepView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.orange.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
-        .padding(32)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 20)
         .onAppear {
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
             if pasteAutomatically && !hasAccessibilityPermission {
@@ -110,11 +148,13 @@ struct AutoPasteStepView: View {
     private func startPermissionPolling() {
         stopPermissionPolling()
         permissionCheckTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            let newPermission = AccessibilityHelper.hasPermission
-            if newPermission != hasAccessibilityPermission {
-                hasAccessibilityPermission = newPermission
-                if newPermission {
-                    stopPermissionPolling()
+            Task { @MainActor in
+                let newPermission = AccessibilityHelper.hasPermission
+                if newPermission != hasAccessibilityPermission {
+                    hasAccessibilityPermission = newPermission
+                    if newPermission {
+                        stopPermissionPolling()
+                    }
                 }
             }
         }
@@ -127,6 +167,6 @@ struct AutoPasteStepView: View {
 }
 
 #Preview {
-    AutoPasteStepView(pasteAutomatically: .constant(false), launchAtLogin: .constant(false))
+    AutoPasteStepView(pasteAutomatically: .constant(true), launchAtLogin: .constant(false))
         .frame(width: 480, height: 460)
 }
