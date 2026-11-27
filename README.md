@@ -1,110 +1,158 @@
+<div align="center">
+
+<img src="assets/PastoIcon.png" width="132" alt="Pasto App Icon" />
+
 # Pasto
 
-<img src="assets/app-icon.png" width="120" alt="Pasto Icon">
+### Everything you copy — color-coded, searchable, and scriptable right at the bottom of your Mac.
 
-**Pasto** is a native macOS clipboard manager reimagined with the signature bottom-drawer shelf, rich visual cards, colored Pinboards, Power Search, Quick Look, and Paste Stack UX inspired by [Paste](https://pasteapp.io), forked from [matthewpick/pesto-clipboard](https://github.com/matthewpick/pesto-clipboard).
+<p>
+  <a href="https://github.com/Skeptomenos/pasto/releases/latest">
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.4.0-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-14.0%2B%20Universal-1D2438?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
+  <img src="https://img.shields.io/badge/CLI-pasto%20Unix%20Socket-30D158?style=for-the-badge&logo=gnubash&logoColor=white" alt="pasto CLI" />
+  <img src="https://img.shields.io/badge/Privacy-100%25%20On--Device-FF9F0A?style=for-the-badge" alt="100% On-Device" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-5856D6?style=for-the-badge" alt="MIT License" />
+  </a>
+</p>
 
-## Highlights
+<br />
 
-- **Slide-Up Liquid Glass Bottom Drawer (`⇧⌘V`)** — Docks cleanly across the bottom of your active display with smooth spring animations and top-edge drag resizing.
-- **Rich Visual Cards** — Every copied item becomes a tactile `16pt` rounded card with a vibrant header colored after its source macOS application and displaying the app's native icon:
-  - **Text & Rich Text** — Normalized typography, bold/italic/color preservation, search match highlighting, and character count footer.
-  - **Code** — Automatic code snippet detection with monospaced syntax highlighting and line/character metrics.
-  - **Links** — Automatic `LinkPresentation` webpage title and OpenGraph hero preview fetching with clean domain badges.
-  - **Images** — Full-bleed Retina thumbnails with floating pixel-dimension capsules (`2400 × 1800`) and background on-device **Vision OCR** so text inside screenshots is searchable.
-  - **Colors** — Full-bleed color swatch cards (`#HEX`, `rgb()`, `hsl()`) with automatic WCAG contrast foreground selection.
-  - **Files** — Native `QuickLookThumbnailing` previews and Finder icons with shortened paths.
-- **Colored Pinboards** — Organize permanent snippets, links, colors, and templates into color-coded Pinboard tabs. Drag any card directly onto a Pinboard tab or assign items to multiple Pinboards via the `Pin` context submenu.
-- **Power Search & Smart Filter Chips (`⌘F` or just start typing)** — Instant search across text, custom card titles, URLs, source apps, filenames, and OCR text inside images, with one-click filter chips for **Content Type**, **Source App**, and **Date**.
-- **Quick Look Preview (`Space`)** — Inspect full scrollable text/code, zoomable full-res images with one-click OCR text extraction, color format copy buttons (`HEX`/`RGB`/`HSL`), and live Left/Right arrow navigation.
-- **Paste Stack (`⇧⌘C`)** — Collect multiple copies into a floating sequential queue, drag to reorder, reverse order, paste one-by-one, or paste all at once.
-- **Compact Mode & Screen-Sharing Privacy** — Scale the bottom drawer down to switch automatically into Compact Mode, and toggle *"Show during screen sharing"* in Settings → Rules & Privacy to hide clipboard history from calls and recordings.
-- **`pasto` Command-Line Interface** — Add items from shell pipelines, search with Power Search filters, manage Pinboards, and copy/paste directly from any terminal or agent script (communicates over a fast local Unix domain socket with automatic offline Core Data fallback).
+<img src="assets/readme/hero-showcase.png" width="100%" alt="Pasto Bottom Drawer Hero Showcase" />
 
-## Command-Line Interface (`pasto`)
+</div>
 
-`make install` installs `/Applications/Pasto.app` and links `~/.local/bin/pasto` (also installable from **Settings → General → Command Line**).
+<br />
+
+## Why Pasto?
+
+Most clipboard managers give you a cramped text dropdown. **Pasto** turns your Mac's clipboard into a tactile, visual workspace docked effortlessly across the bottom of your active display — combining the fluid card aesthetic of [Paste](https://pasteapp.io) with native speed, complete offline privacy, and a first-class Unix-socket CLI (`pasto`) for developers and AI agents.
+
+---
+
+## Six Smart Visual Card Types
+
+Every copy automatically transforms into a `16pt` continuous-corner card tinted after its source macOS application, complete with native app icon badges and rich semantic previews:
+
+| Card Type | What Pasto Shows Automatically |
+| :--- | :--- |
+| 🟡 **Text & Rich Text** | Clean normalized typography, preserved bold/italic/color runs, search keyword highlights, and live character counts. |
+| 🔵 **Code Snippets** | Automatic language/code heuristics with monospaced syntax highlighting and line + character metrics. |
+| 🟢 **Web Links** | Background `LinkPresentation` OpenGraph title and hero image previews with clean domain badges. |
+| 🔴 **Images + Vision OCR** | Full-bleed Retina thumbnails, floating pixel-dimension pills (`2400 × 1800`), and **on-device Apple Vision OCR** so text inside screenshots is searchable. |
+| 🟣 **Color Swatches** | Full-card color swatches (`#HEX`, `rgb()`, `hsl()`) with automatic WCAG luminance contrast for foreground labels. |
+| 🔷 **Files & Folders** | Native `QuickLookThumbnailing` previews, Finder icons, file counts, and shortened parent paths. |
+
+<br />
+
+## Colored Pinboards & Instant Power Search
+
+Organize permanent snippets, design tokens, links, and recurring replies into color-coded **Pinboards** — drag any card onto a Pinboard tab, cycle tabs from the keyboard, or press `⌘F` (or simply start typing) to filter across text, custom titles, URLs, filenames, source apps, and **OCR text inside screenshots**.
+
+<div align="center">
+  <img src="assets/readme/dark-search-showcase.png" width="100%" alt="Pasto Dark Mode Power Search and Pinboards" />
+</div>
+
+<br />
+
+## Quick Look Preview & Sequential Paste Stack
+
+Press `Space` on any card to inspect full scrollable code, extract OCR text from screenshots in one click, or copy `HEX` / `RGB` / `HSL` values. Press `⇧⌘C` to open **Paste Stack** — copy multiple items in sequence and paste them back one by one into forms, PRs, or spreadsheets.
+
+<div align="center">
+  <img src="assets/readme/bento-quicklook-stack.png" width="100%" alt="Pasto Quick Look and Paste Stack" />
+</div>
+
+<br />
+
+## Built for Terminals, Scripts & AI Agents (`pasto` CLI)
+
+Unlike closed GUI clipboard apps, Pasto ships with **`pasto`** — a sub-millisecond CLI powered by a local Unix domain socket (`~/Library/Application Support/Pasto/pasto.sock`) when `Pasto.app` is running, with automatic direct Core Data SQLite fallback when offline.
+
+<div align="center">
+  <img src="assets/readme/bento-cli-settings.png" width="100%" alt="Pasto CLI and Native macOS Settings" />
+</div>
 
 ```bash
-# Add text, piped stdin, images, or files (with optional title & Pinboard)
-pasto add "https://pasteapp.io" --title "Paste Reference" --pinboard "Useful Links"
-cat query.sql | pasto add --title "Analytics Query" --pinboard "Code Snippets"
-pasto add --image ./diagram.png --title "Architecture Diagram"
-pasto add --file ./report.pdf
+# Add text, piped stdin, images, or files directly into Pasto & Pinboards
+pasto add "https://github.com/Skeptomenos/pasto" --title "Pasto Repo" --pinboard "Useful Links"
+cat migration.sql | pasto add --title "Prod Migration" --pinboard "Code Snippets" --create --color blue
+pasto add --image ./architecture.png --title "System Diagram"
 
-# List & Power Search (--kind, --app, --pinboard, --since, --pinned, --json)
+# Power Search & list from the terminal (--kind, --app, --pinboard, --since, --json)
 pasto list --limit 15
-pasto search "auth" --kind code --since week
+pasto search "PasteDrawer" --kind code --since week
 pasto list --pinboard "Code Snippets" --json
 
-# Read raw content to stdout for shell pipes (1 = newest item, or short ID / UUID)
-pasto get 1 | jq .
+# Pipe raw clipboard content or Vision OCR text straight into shell pipelines
+pasto get 1 | pbcopy
 pasto get 2 --ocr
 
-# Copy or Paste back into the active (or named) macOS app
+# Copy or Paste (⌘V) back into the active or named macOS application
 pasto copy 1 --plain
 pasto paste 1 --app Safari
 
-# Organize items & Pinboards
-pasto pin 1 "Important Notes" --create
-pasto unpin 1 "Important Notes"
-pasto rename 1 "Prod Deploy Command"
-pasto rm 5
-pasto pinboards list
-pasto pinboards create "Design Tokens" --color indigo
-
-# Sequential Paste Stack & daemon status
-pasto stack push 1 2 3
-pasto stack pop
+# Organize cards, Pinboards & Paste Stack
+pasto pin 1 "Important Notes" --create --color yellow
+pasto rename 1 "Q4 Release Checklist"
+pasto stack push 1 2 3 && pasto stack pop
 pasto status
 ```
+
+---
+
+## Download & Installation
+
+### Option 1 — Download Prebuilt Universal DMG *(Recommended)*
+
+1. Download **[`Pasto-0.4.0.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer).
+2. Open the disk image and drag **Pasto** into **Applications**.
+3. If macOS Gatekeeper prompts on first launch *(ad-hoc signed open-source build)*, clear the quarantine attribute once:
+   ```bash
+   xattr -cr /Applications/Pasto.app
+   ```
+4. Launch **Pasto** and press **`⇧⌘V`**! To enable the terminal command, click **Install `'pasto'` CLI** in **Settings → General**.
+
+### Option 2 — Build & Install from Source
+
+```bash
+brew install xcodegen
+git clone https://github.com/Skeptomenos/pasto.git
+cd pasto
+make install   # Builds Release Pasto.app -> /Applications & links ~/.local/bin/pasto
+```
+
+---
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
-|---|---|
-| `⇧⌘V` | Show / hide bottom Paste drawer (customizable) |
-| `⇧⌘C` | Open / toggle Paste Stack (or add selected card to stack) |
+| :--- | :--- |
+| `⇧⌘V` | Toggle bottom Pasto drawer *(customizable; repeat to cycle Pinboards)* |
+| `⇧⌘C` | Open / toggle **Paste Stack** |
 | `←` / `→` | Navigate cards horizontally |
-| `⌘[` / `⌘]` or `⌘←` / `⌘→` or `Tab` | Switch between Clipboard and Pinboards |
-| `↩` | Paste selected card into active app |
-| `⇧↩` | Paste selected card as Plain Text |
-| `⌘1` – `⌘9` (or `1` – `9`) | Quick Paste card 1 through 9 |
-| `Space` | Toggle Quick Look rich preview |
-| `⌘F` or `/` or type `a–z` | Activate Power Search |
+| `Tab` or `⌘[` / `⌘]` | Switch between **Clipboard** and **Pinboards** |
+| `↩` / `⇧↩` | Paste selected card / Paste as **Plain Text** |
+| `⌘1` – `⌘9` | Quick-paste card `1` through `9` |
+| `Space` | Toggle **Quick Look** rich preview |
+| `⌘F` or `/` or `a–z` | Activate **Power Search** |
 | `⌘C` | Copy selected card without pasting |
-| `⌘E` | Edit text item |
-| `⌘R` | Rename card custom title |
-| `⌘N` | Create new text snippet item |
-| `⌘P` | Quick-pin selected card |
-| `⌫` | Remove from Pinboard (in Pinboard) or delete item (in Clipboard) |
-| `⌘,` | Open Settings |
-| `Esc` | Close Quick Look → clear Search → hide Drawer |
+| `⌘E` / `⌘R` / `⌘N` | Edit text item / Rename card title / New text snippet |
+| `⌘P` / `⌫` | Quick-pin card / Remove from Pinboard (or delete in Clipboard) |
+| `⌘,` / `Esc` | Open Settings / Dismiss preview, search, or drawer |
 
-## Building & Testing from Source
+---
 
-### Prerequisites
-- macOS 14.0 (Sonoma) or later
-- Xcode 15.0 or later
-- [XcodeGen](https://github.com/yonaskolb/xcodegen) (`brew install xcodegen`)
+## Privacy by Design
 
-### Commands
+- **100% Local On-Device Storage** — Stored in `~/Library/Application Support/Pasto/Pasto.sqlite` with owner-only (`0600`) Unix socket permissions. Zero cloud accounts, telemetry, or analytics.
+- **Password Manager Protection** — Automatically skips concealed/transient entries from **1Password**, **Bitwarden**, **LastPass**, and `org.nspasteboard.ConcealedType`.
+- **Screen-Sharing Privacy** — Toggle *"Show during screen sharing"* off in **Settings → Rules & Privacy** to hide the Pasto drawer, Quick Look, and Paste Stack from Zoom, Meet, Teams, and screen recordings.
 
-```bash
-make generate      # Generate PestoClipboard.xcodeproj from PestoClipboard/project.yml
-make build-debug   # Build Debug app bundle
-make build         # Build Release app bundle
-make test          # Run full Swift Testing suite
-make install       # Build Release and copy to /Applications
-make dmg           # Package distributable DMG
-```
+---
 
-## Data Storage & Privacy
-
-- Stored locally on-device in `~/Library/Application Support/Pasto/` (Core Data SQLite + external binary data storage).
-- Password manager clipboard markers (`1Password`, `Bitwarden`, `LastPass`, `org.nspasteboard.ConcealedType`) are ignored by default.
-- Completely offline — only copied HTTP/HTTPS links optionally fetch OpenGraph page titles/thumbnails directly from the target URL on your Mac.
-
-## License
-
-MIT License — forked from [matthewpick/pesto-clipboard](https://github.com/matthewpick/pesto-clipboard).
+<div align="center">
+  <sub>Forked with appreciation from <a href="https://github.com/matthewpick/pesto-clipboard">matthewpick/pesto-clipboard</a> · Released under the MIT License</sub>
+</div>
