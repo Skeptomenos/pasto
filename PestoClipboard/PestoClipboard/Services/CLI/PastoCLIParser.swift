@@ -3,7 +3,7 @@ import Foundation
 public enum PastoParsedInvocation: Equatable, Sendable {
     case help
     case version
-    case mcp(socketPathOverride: String?)
+    case mcp(httpMode: Bool, host: String, port: Int, socketPathOverride: String?)
     case execute(
         request: PastoIPCRequest,
         jsonOutput: Bool,
@@ -26,7 +26,7 @@ public enum PastoCLIParseError: LocalizedError, Equatable, Sendable {
 }
 
 public enum PastoCLIParser {
-    public nonisolated static let versionString = "pasto 0.5.3"
+    public nonisolated static let versionString = "pasto 0.5.4"
 
     public nonisolated static let helpText = """
     pasto — Command-line interface for Pasto visual clipboard manager
@@ -54,7 +54,8 @@ public enum PastoCLIParser {
     PASTE STACK & DAEMON:
       stack [subcommand]         Manage Paste Stack: status | push <target...>
                                  | pop [--paste] | paste-all [--sep <mode>] | undo | reverse | clear
-      mcp                        Start Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
+      mcp [--http] [--port <p>]  Start MCP server (Streamable HTTP inside Pasto.app on :19845 by default;
+                                 --http runs standalone HTTP, default CLI subcommand runs stdio)
       status                     Show Pasto daemon, IPC socket, SQLite store, and item counts
       pause | resume             Pause or resume live clipboard monitoring
       open | close               Open or close the bottom Pasto drawer
@@ -147,7 +148,37 @@ public enum PastoCLIParser {
         case "version":
             return .version
         case "mcp":
-            return .mcp(socketPathOverride: socketOverride)
+            var httpMode = false
+            var host = "127.0.0.1"
+            var port = PastoMCPHTTPServer.defaultPort
+            var idx = 0
+            while idx < subArgs.count {
+                let arg = subArgs[idx]
+                switch arg {
+                case "--http":
+                    httpMode = true
+                case "--stdio":
+                    httpMode = false
+                case "--host", "--bind":
+                    guard idx + 1 < subArgs.count else {
+                        throw PastoCLIParseError.message("Missing host after \(arg)")
+                    }
+                    host = subArgs[idx + 1]
+                    httpMode = true
+                    idx += 1
+                case "--port", "-p":
+                    guard idx + 1 < subArgs.count, let parsedPort = Int(subArgs[idx + 1]), (1024...65535).contains(parsedPort) else {
+                        throw PastoCLIParseError.message("Expected valid port (1024-65535) after \(arg)")
+                    }
+                    port = parsedPort
+                    httpMode = true
+                    idx += 1
+                default:
+                    throw PastoCLIParseError.message("Unknown flag '\(arg)' for `pasto mcp`")
+                }
+                idx += 1
+            }
+            return .mcp(httpMode: httpMode, host: host, port: port, socketPathOverride: socketOverride)
         case "status":
             return wrap(PastoIPCRequest(command: .status))
         case "pause":

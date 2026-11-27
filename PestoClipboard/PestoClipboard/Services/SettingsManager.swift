@@ -74,6 +74,26 @@ class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(plainTextPasteShortcutEnabled, forKey: "plainTextPasteShortcutEnabled") }
     }
 
+    // MARK: - MCP Streamable HTTP Server Settings
+
+    @Published var mcpHTTPServerEnabled: Bool {
+        didSet { UserDefaults.standard.set(mcpHTTPServerEnabled, forKey: "mcpHTTPServerEnabled") }
+    }
+
+    @Published var mcpHTTPPort: Int {
+        didSet {
+            let clamped = mcpHTTPPort.clamped(to: 1024...65535)
+            if mcpHTTPPort != clamped {
+                mcpHTTPPort = clamped
+            }
+            UserDefaults.standard.set(mcpHTTPPort, forKey: "mcpHTTPPort")
+        }
+    }
+
+    @Published var mcpHTTPAllowRemote: Bool {
+        didSet { UserDefaults.standard.set(mcpHTTPAllowRemote, forKey: "mcpHTTPAllowRemote") }
+    }
+
     // MARK: - Storage Settings
 
     @Published var captureText: Bool {
@@ -188,6 +208,11 @@ class SettingsManager: ObservableObject {
         self.cyclePinboardsOnRepeatShortcut = UserDefaults.standard.object(forKey: "cyclePinboardsOnRepeatShortcut") as? Bool ?? false
         self.menuBarClickOpensPopoverList = UserDefaults.standard.object(forKey: "menuBarClickOpensPopoverList") as? Bool ?? false
         self.plainTextPasteShortcutEnabled = UserDefaults.standard.object(forKey: "plainTextPasteShortcutEnabled") as? Bool ?? false
+
+        self.mcpHTTPServerEnabled = UserDefaults.standard.object(forKey: "mcpHTTPServerEnabled") as? Bool ?? true
+        let storedMCPPort = UserDefaults.standard.object(forKey: "mcpHTTPPort") as? Int ?? PastoMCPHTTPServer.defaultPort
+        self.mcpHTTPPort = storedMCPPort.clamped(to: 1024...65535)
+        self.mcpHTTPAllowRemote = UserDefaults.standard.object(forKey: "mcpHTTPAllowRemote") as? Bool ?? false
 
         self.captureText = UserDefaults.standard.object(forKey: "captureText") as? Bool ?? true
         self.captureImages = UserDefaults.standard.object(forKey: "captureImages") as? Bool ?? true

@@ -127,7 +127,10 @@ struct PreferencesView: View {
 
 struct GeneralSettingsView: View {
     @ObservedObject private var settings = SettingsManager.shared
+    @ObservedObject private var mcpStatus = PastoMCPHTTPStatusStore.shared
     @State private var cliInstallStatus: String?
+    @State private var mcpCopyFeedback: String?
+    @State private var portInputText: String = String(SettingsManager.shared.mcpHTTPPort)
     @State private var hasAccessibilityPermission = AccessibilityHelper.hasPermission
     private let permissionPollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
@@ -262,7 +265,99 @@ struct GeneralSettingsView: View {
                 }
 
                 SettingsSection(title: "Command Line & MCP") {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SettingsToggle(
+                            title: "MCP Streamable HTTP server",
+                            subtitle: "Host one shared HTTP endpoint inside Pasto for all local and tunneled coding agents",
+                            isOn: $settings.mcpHTTPServerEnabled
+                        )
+
+                        if settings.mcpHTTPServerEnabled {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(mcpStatus.isRunning ? Color.green : Color.orange)
+                                        .frame(width: 8, height: 8)
+                                    Text(
+                                        mcpStatus.isRunning
+                                            ? (mcpStatus.activeEndpoint ?? "http://127.0.0.1:\(settings.mcpHTTPPort)/mcp")
+                                            : (mcpStatus.lastError ?? "Starting server…")
+                                    )
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .textSelection(.enabled)
+
+                                    Spacer()
+
+                                    Text("Port:")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    TextField("19845", text: $portInputText)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .frame(width: 68)
+                                        .onSubmit {
+                                            applyMCPPortInput()
+                                        }
+                                }
+
+                                SettingsToggle(
+                                    title: "Allow LAN & Tailscale connections (0.0.0.0)",
+                                    subtitle: "Let remote machines on your private network or Tailscale connect directly without SSH port forwarding",
+                                    isOn: $settings.mcpHTTPAllowRemote
+                                )
+
+                                HStack(spacing: 8) {
+                                    let endpoint = mcpStatus.activeEndpoint ?? "http://127.0.0.1:\(settings.mcpHTTPPort)/mcp"
+                                    Button("Copy URL") {
+                                        copyConfigSnippet(endpoint, label: "Copied URL")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button("Copy Claude / MCP JSON") {
+                                        let snippet = """
+                                        {
+                                          "mcpServers": {
+                                            "pasto": {
+                                              "type": "http",
+                                              "url": "\(endpoint)"
+                                            }
+                                          }
+                                        }
+                                        """
+                                        copyConfigSnippet(snippet, label: "Copied MCP JSON")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button("Copy Codex TOML") {
+                                        let snippet = """
+                                        [mcp_servers.pasto]
+                                        url = "\(endpoint)"
+                                        """
+                                        copyConfigSnippet(snippet, label: "Copied Codex TOML")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    if let mcpCopyFeedback {
+                                        Text(mcpCopyFeedback)
+                                            .font(.caption)
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .background(Color(nsColor: .controlBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75)
+                            )
+                        }
+
+                        Divider()
+
                         HStack(spacing: 10) {
                             Button {
                                 installCLISymlink()
@@ -285,7 +380,7 @@ struct GeneralSettingsView: View {
                             }
                         }
 
-                        Text("Use `pasto` in terminals/scripts or configure `pasto mcp` as an MCP server for coding agents.")
+                        Text("Use `pasto` in terminal pipelines or point local & remote agents to Pasto's Streamable HTTP MCP endpoint.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -320,6 +415,7 @@ struct GeneralSettingsView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
+            portInputText = String(settings.mcpHTTPPort)
         }
         .onReceive(permissionPollTimer) { _ in
             let current = AccessibilityHelper.hasPermission
@@ -329,6 +425,26 @@ struct GeneralSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
+        }
+    }
+
+    private func applyMCPPortInput() {
+        let trimmed = portInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = Int(trimmed), (1024...65535).contains(parsed) {
+            settings.mcpHTTPPort = parsed
+            portInputText = String(parsed)
+        } else {
+            portInputText = String(settings.mcpHTTPPort)
+        }
+    }
+
+    private func copyConfigSnippet(_ text: String, label: String) {
+        PasteHelper.writePlainText(text, to: NSPasteboard.general)
+        mcpCopyFeedback = label
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            if mcpCopyFeedback == label {
+                mcpCopyFeedback = nil
+            }
         }
     }
 

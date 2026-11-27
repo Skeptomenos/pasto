@@ -159,6 +159,7 @@ public struct PastoStatusDTO: Codable, Equatable, Sendable {
     public let stackCount: Int
     public let storePath: String
     public let socketPath: String
+    public let mcpHTTPEndpoint: String?
 
     public nonisolated init(
         backendMode: String,
@@ -173,7 +174,8 @@ public struct PastoStatusDTO: Codable, Equatable, Sendable {
         stackActive: Bool,
         stackCount: Int,
         storePath: String,
-        socketPath: String
+        socketPath: String,
+        mcpHTTPEndpoint: String? = nil
     ) {
         self.backendMode = backendMode
         self.appRunning = appRunning
@@ -188,6 +190,7 @@ public struct PastoStatusDTO: Codable, Equatable, Sendable {
         self.stackCount = stackCount
         self.storePath = storePath
         self.socketPath = socketPath
+        self.mcpHTTPEndpoint = mcpHTTPEndpoint
     }
 }
 

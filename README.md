@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/Skeptomenos/pasto/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.5.3-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.5.4-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20Universal-1D2438?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
   <img src="https://img.shields.io/badge/CLI%20%2B%20MCP-pasto%20Unix%20Socket-30D158?style=for-the-badge&logo=gnubash&logoColor=white" alt="pasto CLI + MCP" />
@@ -101,16 +101,16 @@ pasto stack push 1 2 3 && pasto stack paste-all --sep comma
 pasto status
 ```
 
-### Built-In MCP Server (`pasto mcp`)
+### Built-In MCP Streamable HTTP Server (`http://127.0.0.1:19845/mcp`)
 
-Connect Claude Desktop, Claude Code, Cursor, Zed, or T3 Code directly to Pasto (delivers copied screenshots as native `image/png` vision blocks alongside Vision OCR):
+`Pasto.app` hosts a single, always-on **MCP Streamable HTTP** server directly in-process — all local coding agent sessions share one endpoint with zero spawned `stdio` processes, and remote agents on other servers connect seamlessly over SSH port forwards (`ssh -R 19845:127.0.0.1:19845 remote-host`) or Tailscale (delivers copied screenshots as native `image/png` vision blocks alongside Vision OCR):
 
 ```json
 {
   "mcpServers": {
     "pasto": {
-      "command": "/Users/YOUR_USER/.local/bin/pasto",
-      "args": ["mcp"]
+      "type": "http",
+      "url": "http://127.0.0.1:19845/mcp"
     }
   }
 }
@@ -122,7 +122,7 @@ Connect Claude Desktop, Claude Code, Cursor, Zed, or T3 Code directly to Pasto (
 
 ### Option 1 — Download Prebuilt Universal DMG *(Recommended)*
 
-1. Download **[`Pasto-0.5.3.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer — **signed & notarized with Apple Developer ID**).
+1. Download **[`Pasto-0.5.4.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer — **signed & notarized with Apple Developer ID**).
 2. Open the disk image and drag **Pasto** into **Applications**.
 3. Launch **Pasto** and press **`⇧⌘V`**! To enable the terminal command, click **Install `'pasto'` CLI** in **Settings → General**.
 

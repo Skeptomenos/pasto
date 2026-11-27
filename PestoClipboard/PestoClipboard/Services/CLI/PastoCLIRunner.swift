@@ -42,10 +42,21 @@ public enum PastoCLIRunner {
             return PastoCLIResult(exitCode: 0, stdout: PastoCLIParser.helpText + "\n")
         case .version:
             return PastoCLIResult(exitCode: 0, stdout: PastoCLIParser.versionString + "\n")
-        case .mcp(let socketOverride):
+        case .mcp(let httpMode, let host, let port, let socketOverride):
             let socketURL = socketOverride.map { URL(fileURLWithPath: $0) } ?? PastoSocketPaths.defaultSocketURL()
-            PastoMCPServer.runStdioLoop(socketURL: socketURL)
-            return PastoCLIResult(exitCode: 0)
+            if httpMode {
+                let server = PastoMCPHTTPServer(host: host, port: port, socketURL: socketURL)
+                do {
+                    try server.start()
+                } catch {
+                    return PastoCLIResult(exitCode: 1, stderr: "Error starting Pasto MCP Streamable HTTP server: \(error.localizedDescription)\n")
+                }
+                FileHandle.standardError.write(Data("Pasto MCP Streamable HTTP server listening on \(server.endpointURLString)\n".utf8))
+                dispatchMain()
+            } else {
+                PastoMCPServer.runStdioLoop(socketURL: socketURL)
+                return PastoCLIResult(exitCode: 0)
+            }
         case .execute(
             let request,
             let jsonOutput,
@@ -246,7 +257,7 @@ public enum PastoCLIRunner {
             guard let s = response.status else {
                 return PastoCLIResult(exitCode: 0, stdout: response.message.map { $0 + "\n" } ?? "")
             }
-            let lines = [
+            var lines = [
                 "Pasto Status",
                 "  Backend:        \(s.backendMode) (\(s.appRunning ? "Pasto.app running" : "offline fallback"))",
                 "  Capture:        \(s.isPaused ? "paused" : "active")",
@@ -254,6 +265,7 @@ public enum PastoCLIRunner {
                 "  Paste Stack:    \(s.stackActive ? "active" : "inactive") (\(s.stackCount) queued)",
                 "  Plain Text:     \(s.plainTextMode ? "on" : "off")",
                 "  Accessibility:  \(s.accessibilityTrusted ? "granted" : "not granted")",
+                "  MCP HTTP:       \(s.mcpHTTPEndpoint ?? "disabled")",
                 "  Socket:         \(s.socketPath)",
                 "  Store:          \(s.storePath)"
             ]

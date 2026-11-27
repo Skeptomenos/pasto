@@ -9,6 +9,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var historyManager: ClipboardHistoryManager?
     private var ipcExecutor: PastoCommandExecutor?
     private var ipcServer: PastoIPCServer?
+    private var mcpHTTPServer: PastoMCPHTTPServer?
     private var cancellables = Set<AnyCancellable>()
 
     private static var isRunningTests: Bool {
@@ -65,6 +66,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             clipboardMonitor?.startMonitoring()
             historyManager?.startAutoDeleteTimer()
             startCLIIPCServer()
+            setupMCPHTTPServerBindings()
         }
 
         setupGlobalHotkeys()
@@ -84,6 +86,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        mcpHTTPServer?.stop()
+        PastoMCPHTTPStatusStore.shared.isRunning = false
+        PastoMCPHTTPStatusStore.shared.activeEndpoint = nil
         ipcServer?.stop()
         clipboardMonitor?.stopMonitoring()
         historyManager?.stopAutoDeleteTimer()
@@ -123,6 +128,68 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self.ipcServer = server
         } catch {
             print("⚠️ Failed to start Pasto CLI IPC socket server: \(error.localizedDescription)")
+        }
+    }
+
+    private func setupMCPHTTPServerBindings() {
+        syncMCPHTTPServer()
+
+        Publishers.Merge3(
+            SettingsManager.shared.$mcpHTTPServerEnabled.removeDuplicates().dropFirst().map { _ in () },
+            SettingsManager.shared.$mcpHTTPPort.removeDuplicates().dropFirst().map { _ in () },
+            SettingsManager.shared.$mcpHTTPAllowRemote.removeDuplicates().dropFirst().map { _ in () }
+        )
+        .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.syncMCPHTTPServer()
+        }
+        .store(in: &cancellables)
+    }
+
+    private func syncMCPHTTPServer() {
+        mcpHTTPServer?.stop()
+        mcpHTTPServer = nil
+
+        let settings = SettingsManager.shared
+        let statusStore = PastoMCPHTTPStatusStore.shared
+
+        guard settings.mcpHTTPServerEnabled else {
+            statusStore.isRunning = false
+            statusStore.activeEndpoint = nil
+            statusStore.lastError = nil
+            return
+        }
+
+        let bindHost = settings.mcpHTTPAllowRemote ? "0.0.0.0" : "127.0.0.1"
+        let port = settings.mcpHTTPPort
+        let socketURL = PastoSocketPaths.defaultSocketURL()
+        let executor = self.ipcExecutor
+
+        let server = PastoMCPHTTPServer(
+            host: bindHost,
+            port: port,
+            socketURL: socketURL,
+            dispatcher: executor.map { exec in
+                { [weak exec] req in
+                    guard let exec else { return .failure("Pasto executor unavailable") }
+                    return exec.execute(req)
+                }
+            }
+        )
+
+        do {
+            try server.start()
+            self.mcpHTTPServer = server
+            statusStore.isRunning = true
+            statusStore.bindHost = bindHost
+            statusStore.boundPort = server.port
+            statusStore.activeEndpoint = server.endpointURLString
+            statusStore.lastError = nil
+        } catch {
+            statusStore.isRunning = false
+            statusStore.activeEndpoint = nil
+            statusStore.lastError = error.localizedDescription
+            print("⚠️ Failed to start Pasto MCP Streamable HTTP server: \(error.localizedDescription)")
         }
     }
 

@@ -907,7 +907,8 @@ final class PastoCommandExecutor {
             stackActive: pasteStackManager.isActive,
             stackCount: pasteStackManager.items.count,
             storePath: storePath,
-            socketPath: socketPath
+            socketPath: socketPath,
+            mcpHTTPEndpoint: PastoMCPHTTPStatusStore.shared.activeEndpoint
         )
     }
 

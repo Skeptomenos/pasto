@@ -1,12 +1,120 @@
 import Darwin
 import Foundation
 
-/// Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 server over `stdio`.
-/// Bridges MCP clients (Claude Desktop, Claude Code, Cursor, Zed, Windsurf, T3 Code) directly
-/// to Pasto's sub-millisecond `pasto.sock` IPC server (with automatic direct SQLite fallback).
+/// Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 server supporting both
+/// Streamable HTTP (`PastoMCPHTTPServer`) and `stdio` transports.
 @MainActor
 public enum PastoMCPServer {
     public nonisolated static let defaultProtocolVersion = "2024-11-05"
+    public nonisolated static let defaultHTTPProtocolVersion = "2025-03-26"
+    public nonisolated static let supportedProtocolVersions: Set<String> = [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05"
+    ]
+
+    public struct HTTPPayloadOutcome: Sendable {
+        public let isParseError: Bool
+        public let isNotificationOnly: Bool
+        public let isInitialize: Bool
+        public let negotiatedProtocolVersion: String?
+        public let responseJSON: String?
+    }
+
+    /// Processes a raw HTTP `POST /mcp` JSON-RPC 2.0 body (single object or batch array).
+    public static func handleHTTPPayload(
+        _ body: Data,
+        defaultProtocolVersion fallbackVersion: String = defaultHTTPProtocolVersion,
+        socketURL: URL = PastoSocketPaths.defaultSocketURL(),
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)? = nil
+    ) -> HTTPPayloadOutcome {
+        guard !body.isEmpty,
+              let parsed = try? JSONSerialization.jsonObject(with: body) else {
+            return HTTPPayloadOutcome(
+                isParseError: true,
+                isNotificationOnly: false,
+                isInitialize: false,
+                negotiatedProtocolVersion: nil,
+                responseJSON: encodeError(id: NSNull(), code: -32700, message: "Parse error")
+            )
+        }
+
+        if let single = parsed as? [String: Any] {
+            let outcome = handleParsedObject(
+                single,
+                fallbackVersion: fallbackVersion,
+                socketURL: socketURL,
+                dispatcher: dispatcher
+            )
+            return HTTPPayloadOutcome(
+                isParseError: false,
+                isNotificationOnly: outcome.response == nil,
+                isInitialize: outcome.isInitialize,
+                negotiatedProtocolVersion: outcome.negotiatedVersion,
+                responseJSON: outcome.response
+            )
+        }
+
+        if let batch = parsed as? [Any], !batch.isEmpty {
+            var responses: [Any] = []
+            var sawInit = false
+            var negotiated: String?
+
+            for element in batch {
+                guard let obj = element as? [String: Any] else {
+                    if let errData = encodeError(id: NSNull(), code: -32600, message: "Invalid Request").data(using: .utf8),
+                       let errObj = try? JSONSerialization.jsonObject(with: errData) {
+                        responses.append(errObj)
+                    }
+                    continue
+                }
+                let itemOutcome = handleParsedObject(
+                    obj,
+                    fallbackVersion: fallbackVersion,
+                    socketURL: socketURL,
+                    dispatcher: dispatcher
+                )
+                if itemOutcome.isInitialize {
+                    sawInit = true
+                    negotiated = itemOutcome.negotiatedVersion
+                }
+                if let respStr = itemOutcome.response,
+                   let respData = respStr.data(using: .utf8),
+                   let respObj = try? JSONSerialization.jsonObject(with: respData) {
+                    responses.append(respObj)
+                }
+            }
+
+            if responses.isEmpty {
+                return HTTPPayloadOutcome(
+                    isParseError: false,
+                    isNotificationOnly: true,
+                    isInitialize: sawInit,
+                    negotiatedProtocolVersion: negotiated,
+                    responseJSON: nil
+                )
+            }
+
+            let batchJSON = (try? JSONSerialization.data(withJSONObject: responses, options: [.sortedKeys, .withoutEscapingSlashes]))
+                .flatMap { String(data: $0, encoding: .utf8) }
+            return HTTPPayloadOutcome(
+                isParseError: false,
+                isNotificationOnly: false,
+                isInitialize: sawInit,
+                negotiatedProtocolVersion: negotiated,
+                responseJSON: batchJSON
+            )
+        }
+
+        return HTTPPayloadOutcome(
+            isParseError: true,
+            isNotificationOnly: false,
+            isInitialize: false,
+            negotiatedProtocolVersion: nil,
+            responseJSON: encodeError(id: NSNull(), code: -32600, message: "Invalid JSON-RPC payload")
+        )
+    }
 
     /// Runs the blocking line-delimited JSON-RPC 2.0 loop over `stdin` / `stdout`.
     public static func runStdioLoop(socketURL: URL = PastoSocketPaths.defaultSocketURL()) {
@@ -27,22 +135,37 @@ public enum PastoMCPServer {
     /// Processes a single JSON-RPC 2.0 request or notification line and returns a JSON-RPC response line (or `nil` for notifications).
     public static func handleJSONRPCMessage(
         _ line: String,
-        socketURL: URL = PastoSocketPaths.defaultSocketURL()
+        socketURL: URL = PastoSocketPaths.defaultSocketURL(),
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)? = nil
     ) -> String? {
         guard let rawData = line.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
             return encodeError(id: NSNull(), code: -32700, message: "Parse error")
         }
+        return handleParsedObject(
+            json,
+            fallbackVersion: defaultProtocolVersion,
+            socketURL: socketURL,
+            dispatcher: dispatcher
+        ).response
+    }
 
+    private static func handleParsedObject(
+        _ json: [String: Any],
+        fallbackVersion: String,
+        socketURL: URL,
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)?
+    ) -> (response: String?, isInitialize: Bool, negotiatedVersion: String?) {
         let hasID = json.keys.contains("id")
         let requestID: Any = json["id"] ?? NSNull()
         guard let method = json["method"] as? String else {
-            return hasID ? encodeError(id: requestID, code: -32600, message: "Invalid Request: missing method") : nil
+            let err = hasID ? encodeError(id: requestID, code: -32600, message: "Invalid Request: missing method") : nil
+            return (err, false, nil)
         }
 
         // JSON-RPC notifications do not expect a response
         if !hasID || method.hasPrefix("notifications/") {
-            return nil
+            return (nil, false, nil)
         }
 
         let params = json["params"] as? [String: Any] ?? [:]
@@ -50,9 +173,8 @@ public enum PastoMCPServer {
         switch method {
         case "initialize":
             let clientVersion = params["protocolVersion"] as? String
-            let negotiatedVersion = (clientVersion == "2025-03-26" || clientVersion == "2024-11-05")
-                ? clientVersion!
-                : defaultProtocolVersion
+            let negotiatedVersion = clientVersion.flatMap { supportedProtocolVersions.contains($0) ? $0 : nil }
+                ?? fallbackVersion
             let result: [String: Any] = [
                 "protocolVersion": negotiatedVersion,
                 "capabilities": [
@@ -61,42 +183,42 @@ public enum PastoMCPServer {
                 ],
                 "serverInfo": [
                     "name": "pasto-mcp",
-                    "version": "0.5.3"
+                    "version": "0.5.4"
                 ]
             ]
-            return encodeResult(id: requestID, result: result)
+            return (encodeResult(id: requestID, result: result), true, negotiatedVersion)
 
         case "ping":
-            return encodeResult(id: requestID, result: [:])
+            return (encodeResult(id: requestID, result: [:]), false, nil)
 
         case "tools/list":
-            return encodeResult(id: requestID, result: ["tools": toolDefinitions()])
+            return (encodeResult(id: requestID, result: ["tools": toolDefinitions()]), false, nil)
 
         case "tools/call":
             guard let toolName = params["name"] as? String else {
-                return encodeError(id: requestID, code: -32602, message: "Missing tool name")
+                return (encodeError(id: requestID, code: -32602, message: "Missing tool name"), false, nil)
             }
             let args = params["arguments"] as? [String: Any] ?? [:]
-            let callResult = executeTool(name: toolName, args: args, socketURL: socketURL)
-            return encodeResult(id: requestID, result: callResult)
+            let callResult = executeTool(name: toolName, args: args, socketURL: socketURL, dispatcher: dispatcher)
+            return (encodeResult(id: requestID, result: callResult), false, nil)
 
         case "resources/list":
-            let resources = listResources(socketURL: socketURL)
-            return encodeResult(id: requestID, result: ["resources": resources])
+            let resources = listResources(socketURL: socketURL, dispatcher: dispatcher)
+            return (encodeResult(id: requestID, result: ["resources": resources]), false, nil)
 
         case "resources/read":
             guard let uri = params["uri"] as? String else {
-                return encodeError(id: requestID, code: -32602, message: "Missing resource uri")
+                return (encodeError(id: requestID, code: -32602, message: "Missing resource uri"), false, nil)
             }
-            switch readResource(uri: uri, socketURL: socketURL) {
+            switch readResource(uri: uri, socketURL: socketURL, dispatcher: dispatcher) {
             case .success(let contents):
-                return encodeResult(id: requestID, result: ["contents": contents])
+                return (encodeResult(id: requestID, result: ["contents": contents]), false, nil)
             case .failure(let err):
-                return encodeError(id: requestID, code: -32602, message: err.localizedDescription)
+                return (encodeError(id: requestID, code: -32602, message: err.localizedDescription), false, nil)
             }
 
         default:
-            return encodeError(id: requestID, code: -32601, message: "Method not found: \(method)")
+            return (encodeError(id: requestID, code: -32601, message: "Method not found: \(method)"), false, nil)
         }
     }
 
@@ -221,10 +343,26 @@ public enum PastoMCPServer {
 
     // MARK: - Tool Execution
 
-    private static func executeTool(name: String, args: [String: Any], socketURL: URL) -> [String: Any] {
+    private static func dispatch(
+        _ request: PastoIPCRequest,
+        socketURL: URL,
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)?
+    ) -> PastoIPCResponse {
+        if let dispatcher {
+            return dispatcher(request)
+        }
+        return PastoCLIRunner.dispatchOptionA(request: request, socketURL: socketURL)
+    }
+
+    private static func executeTool(
+        name: String,
+        args: [String: Any],
+        socketURL: URL,
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)?
+    ) -> [String: Any] {
         switch name {
         case "clipboard_status":
-            let resp = PastoCLIRunner.dispatchOptionA(request: PastoIPCRequest(command: .status), socketURL: socketURL)
+            let resp = dispatch(PastoIPCRequest(command: .status), socketURL: socketURL, dispatcher: dispatcher)
             return wrapIPCResponse(resp)
 
         case "clipboard_list":
@@ -237,7 +375,7 @@ public enum PastoMCPServer {
                 pinnedOnly: args["pinnedOnly"] as? Bool,
                 limit: args["limit"] as? Int ?? 20
             )
-            return wrapIPCResponse(PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL))
+            return wrapIPCResponse(dispatch(req, socketURL: socketURL, dispatcher: dispatcher))
 
         case "clipboard_search":
             guard let query = args["query"] as? String, !query.isEmpty else {
@@ -252,12 +390,12 @@ public enum PastoMCPServer {
                 sinceFilter: args["since"] as? String,
                 limit: args["limit"] as? Int ?? 25
             )
-            return wrapIPCResponse(PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL))
+            return wrapIPCResponse(dispatch(req, socketURL: socketURL, dispatcher: dispatcher))
 
         case "clipboard_get":
             let target = (args["target"] as? String) ?? "1"
             let req = PastoIPCRequest(command: .get, targets: [target], includeRawData: true)
-            let resp = PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL)
+            let resp = dispatch(req, socketURL: socketURL, dispatcher: dispatcher)
             guard resp.ok, let item = resp.item else {
                 return toolError(resp.error ?? "Item not found")
             }
@@ -321,7 +459,7 @@ public enum PastoMCPServer {
             } else {
                 return toolError("Provide 'text', 'imagePath', or 'filePaths'")
             }
-            return wrapIPCResponse(PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL))
+            return wrapIPCResponse(dispatch(req, socketURL: socketURL, dispatcher: dispatcher))
 
         case "clipboard_copy":
             guard let target = args["target"] as? String else {
@@ -332,7 +470,7 @@ public enum PastoMCPServer {
                 targets: [target],
                 plainText: args["plainText"] as? Bool
             )
-            return wrapIPCResponse(PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL))
+            return wrapIPCResponse(dispatch(req, socketURL: socketURL, dispatcher: dispatcher))
 
         case "pinboard_manage":
             guard let action = args["action"] as? String else {
@@ -376,7 +514,7 @@ public enum PastoMCPServer {
             default:
                 return toolError("Unsupported pinboard_manage action '\(action)'")
             }
-            return wrapIPCResponse(PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL))
+            return wrapIPCResponse(dispatch(req, socketURL: socketURL, dispatcher: dispatcher))
 
         case "paste_stack":
             guard let action = args["action"] as? String else {
@@ -391,7 +529,7 @@ public enum PastoMCPServer {
             case "reverse": req = PastoIPCRequest(command: .stackReverse)
             default: return toolError("Unsupported paste_stack action '\(action)'")
             }
-            return wrapIPCResponse(PastoCLIRunner.dispatchOptionA(request: req, socketURL: socketURL))
+            return wrapIPCResponse(dispatch(req, socketURL: socketURL, dispatcher: dispatcher))
 
         default:
             return toolError("Unknown tool '\(name)'")
@@ -405,7 +543,10 @@ public enum PastoMCPServer {
         var errorDescription: String? { message }
     }
 
-    private static func listResources(socketURL: URL) -> [[String: Any]] {
+    private static func listResources(
+        socketURL: URL,
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)?
+    ) -> [[String: Any]] {
         var resources: [[String: Any]] = [
             [
                 "uri": "pasto://clipboard/latest",
@@ -427,7 +568,7 @@ public enum PastoMCPServer {
             ]
         ]
 
-        let boardsResp = PastoCLIRunner.dispatchOptionA(request: PastoIPCRequest(command: .pinboardsList), socketURL: socketURL)
+        let boardsResp = dispatch(PastoIPCRequest(command: .pinboardsList), socketURL: socketURL, dispatcher: dispatcher)
         for board in boardsResp.pinboards ?? [] {
             let encodedName = board.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? board.shortID
             resources.append([
@@ -440,12 +581,17 @@ public enum PastoMCPServer {
         return resources
     }
 
-    private static func readResource(uri: String, socketURL: URL) -> Result<[[String: Any]], Error> {
+    private static func readResource(
+        uri: String,
+        socketURL: URL,
+        dispatcher: ((PastoIPCRequest) -> PastoIPCResponse)?
+    ) -> Result<[[String: Any]], Error> {
         switch uri {
         case "pasto://clipboard/latest":
-            let resp = PastoCLIRunner.dispatchOptionA(
-                request: PastoIPCRequest(command: .get, targets: ["1"], includeRawData: false),
-                socketURL: socketURL
+            let resp = dispatch(
+                PastoIPCRequest(command: .get, targets: ["1"], includeRawData: false),
+                socketURL: socketURL,
+                dispatcher: dispatcher
             )
             return .success([[
                 "uri": uri,
@@ -454,9 +600,10 @@ public enum PastoMCPServer {
             ]])
 
         case "pasto://clipboard/recent":
-            let resp = PastoCLIRunner.dispatchOptionA(
-                request: PastoIPCRequest(command: .list, limit: 20),
-                socketURL: socketURL
+            let resp = dispatch(
+                PastoIPCRequest(command: .list, limit: 20),
+                socketURL: socketURL,
+                dispatcher: dispatcher
             )
             return .success([[
                 "uri": uri,
@@ -465,9 +612,10 @@ public enum PastoMCPServer {
             ]])
 
         case "pasto://pinboards":
-            let resp = PastoCLIRunner.dispatchOptionA(
-                request: PastoIPCRequest(command: .pinboardsList),
-                socketURL: socketURL
+            let resp = dispatch(
+                PastoIPCRequest(command: .pinboardsList),
+                socketURL: socketURL,
+                dispatcher: dispatcher
             )
             return .success([[
                 "uri": uri,
@@ -480,9 +628,10 @@ public enum PastoMCPServer {
             if uri.hasPrefix(prefix) {
                 let rawBoard = String(uri.dropFirst(prefix.count))
                 let boardName = rawBoard.removingPercentEncoding ?? rawBoard
-                let resp = PastoCLIRunner.dispatchOptionA(
-                    request: PastoIPCRequest(command: .list, pinboard: boardName, limit: 100),
-                    socketURL: socketURL
+                let resp = dispatch(
+                    PastoIPCRequest(command: .list, pinboard: boardName, limit: 100),
+                    socketURL: socketURL,
+                    dispatcher: dispatcher
                 )
                 return .success([[
                     "uri": uri,

@@ -238,4 +238,106 @@ struct PastoLatentAndMCPTests {
         )!
         #expect(readBoard.contains("SELECT count(*) FROM events;"))
     }
+
+    @Test func mcpStreamableHTTPServerHandlesPostNotificationsSSEGetAndOriginSecurityEndToEnd() async throws {
+        let parsedCLI = try PastoCLIParser.parse(arguments: ["mcp", "--http", "--port", "19900", "--host", "0.0.0.0"])
+        #expect(parsedCLI == .mcp(httpMode: true, host: "0.0.0.0", port: 19900, socketPathOverride: nil))
+
+        let manager = makeManager()
+        let stack = PasteStackManager()
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+
+        let exec = PastoCommandExecutor(
+            historyManager: manager,
+            pasteStackManager: stack,
+            clipboardMonitor: nil,
+            pasteboard: pb,
+            backendMode: "ipc",
+            socketPath: "/tmp/pasto-http-test.sock",
+            storePath: ":memory:"
+        )
+        _ = exec.execute(PastoIPCRequest(command: .addText, text: "Streamable HTTP Clipboard Payload", title: "Tunnel Test", noClipboard: true))
+
+        let httpServer = PastoMCPHTTPServer(
+            host: "127.0.0.1",
+            port: 0,
+            dispatcher: { req in exec.execute(req) }
+        )
+        try httpServer.start()
+        defer { httpServer.stop() }
+
+        #expect(httpServer.isRunning)
+        #expect(httpServer.port > 0)
+        let mcpURL = URL(string: httpServer.endpointURLString)!
+        let healthURL = URL(string: "http://127.0.0.1:\(httpServer.port)/health")!
+
+        // 1. GET /health -> 200 OK
+        let (healthData, healthResp) = try await URLSession.shared.data(from: healthURL)
+        #expect((healthResp as? HTTPURLResponse)?.statusCode == 200)
+        #expect(String(data: healthData, encoding: .utf8)?.contains("streamable-http") == true)
+
+        // 2. POST /mcp initialize (Streamable HTTP 2025-03-26) -> 200 OK + Mcp-Session-Id + MCP-Protocol-Version
+        var initReq = URLRequest(url: mcpURL)
+        initReq.httpMethod = "POST"
+        initReq.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        initReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        initReq.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#.utf8)
+
+        let (initData, initResp) = try await URLSession.shared.data(for: initReq)
+        let initHTTP = initResp as! HTTPURLResponse
+        #expect(initHTTP.statusCode == 200)
+        #expect(initHTTP.value(forHTTPHeaderField: "MCP-Protocol-Version") == "2025-03-26")
+        #expect(initHTTP.value(forHTTPHeaderField: "Mcp-Session-Id") != nil)
+        #expect(String(data: initData, encoding: .utf8)?.contains("\"2025-03-26\"") == true)
+
+        // 3. POST /mcp notifications/initialized -> 202 Accepted with empty body
+        var notifReq = URLRequest(url: mcpURL)
+        notifReq.httpMethod = "POST"
+        notifReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        notifReq.httpBody = Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8)
+
+        let (notifData, notifResp) = try await URLSession.shared.data(for: notifReq)
+        #expect((notifResp as? HTTPURLResponse)?.statusCode == 202)
+        #expect(notifData.isEmpty)
+
+        // 4. Stateless POST /mcp tools/call (no Bearer token, no session ID required — simulating reconnect over SSH/Tailscale tunnel!)
+        var toolReq = URLRequest(url: mcpURL)
+        toolReq.httpMethod = "POST"
+        toolReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        toolReq.httpBody = Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"clipboard_get","arguments":{"target":"1"}}}"#.utf8)
+
+        let (toolData, toolResp) = try await URLSession.shared.data(for: toolReq)
+        #expect((toolResp as? HTTPURLResponse)?.statusCode == 200)
+        #expect(String(data: toolData, encoding: .utf8)?.contains("Streamable HTTP Clipboard Payload") == true)
+
+        // 5. SSE-only Accept header returns text/event-stream framing
+        var sseReq = URLRequest(url: mcpURL)
+        sseReq.httpMethod = "POST"
+        sseReq.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        sseReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        sseReq.httpBody = Data(#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#.utf8)
+
+        let (sseData, sseResp) = try await URLSession.shared.data(for: sseReq)
+        let sseHTTP = sseResp as! HTTPURLResponse
+        #expect(sseHTTP.statusCode == 200)
+        #expect(sseHTTP.value(forHTTPHeaderField: "Content-Type")?.contains("text/event-stream") == true)
+        #expect(String(data: sseData, encoding: .utf8)?.hasPrefix("event: message\ndata: ") == true)
+
+        // 6. GET /mcp -> 405 Method Not Allowed per Streamable HTTP spec
+        var getReq = URLRequest(url: mcpURL)
+        getReq.httpMethod = "GET"
+        let (_, getResp) = try await URLSession.shared.data(for: getReq)
+        #expect((getResp as? HTTPURLResponse)?.statusCode == 405)
+
+        // 7. Browser Origin DNS-rebinding check -> 403 Forbidden for external webpage Origin
+        var evilReq = URLRequest(url: mcpURL)
+        evilReq.httpMethod = "POST"
+        evilReq.setValue("https://attacker.example.com", forHTTPHeaderField: "Origin")
+        evilReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        evilReq.httpBody = Data(#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#.utf8)
+
+        let (_, evilResp) = try await URLSession.shared.data(for: evilReq)
+        #expect((evilResp as? HTTPURLResponse)?.statusCode == 403)
+    }
 }
