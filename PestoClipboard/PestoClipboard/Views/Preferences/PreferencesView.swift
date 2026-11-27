@@ -220,16 +220,14 @@ struct ShortcutsSettingsView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Text("Open Clipboard Drawer")
-                                .frame(width: 170, alignment: .leading)
-                            KeyboardShortcuts.Recorder(for: .openHistory)
                             Spacer()
+                            KeyboardShortcuts.Recorder(for: .openHistory)
                         }
 
                         HStack {
                             Text("Open Paste Stack")
-                                .frame(width: 170, alignment: .leading)
-                            KeyboardShortcuts.Recorder(for: .openPasteStack)
                             Spacer()
+                            KeyboardShortcuts.Recorder(for: .openPasteStack)
                         }
 
                         Divider()
@@ -541,51 +539,26 @@ struct RulesPrivacySettingsView: View {
                 }
 
                 SettingsSection(title: "Sensitive Sources") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: $settings.ignorePasswordManagers) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "lock.shield")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20)
-                                Text("Ignore password managers")
-                            }
-                        }
-                        .toggleStyle(.checkbox)
+                    VStack(alignment: .leading, spacing: 14) {
+                        SettingsToggle(
+                            title: "Ignore password managers",
+                            subtitle: "Skip items copied from 1Password, Bitwarden, LastPass, and other password managers",
+                            isOn: $settings.ignorePasswordManagers
+                        )
 
-                        Text("When enabled, items copied from 1Password, Bitwarden, LastPass, and other password managers will not be saved.")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-
-                        Divider()
-                            .padding(.vertical, 4)
-
-                        Toggle(isOn: $settings.ignoreRemoteClipboard) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "laptopcomputer.and.iphone")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20)
-                                Text("Ignore Universal Clipboard")
-                            }
-                        }
-                        .toggleStyle(.checkbox)
-
-                        Text("When enabled, items copied on other Macs or iOS devices via Universal Clipboard will not be saved.")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                        SettingsToggle(
+                            title: "Ignore Universal Clipboard",
+                            subtitle: "Skip items copied on other Macs or iOS devices via Universal Clipboard",
+                            isOn: $settings.ignoreRemoteClipboard
+                        )
                     }
                 }
 
                 SettingsSection(title: "Content Types") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Choose what types of content to capture from the clipboard.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            SettingsCheckbox(title: "Text", icon: "doc.text.fill", isOn: $settings.captureText)
-                            SettingsCheckbox(title: "Images", icon: "photo.fill", isOn: $settings.captureImages)
-                            SettingsCheckbox(title: "Files", icon: "folder.fill", isOn: $settings.captureFiles)
-                        }
+                    VStack(alignment: .leading, spacing: 12) {
+                        SettingsCheckbox(title: "Text", icon: "doc.text.fill", isOn: $settings.captureText)
+                        SettingsCheckbox(title: "Images", icon: "photo.fill", isOn: $settings.captureImages)
+                        SettingsCheckbox(title: "Files", icon: "folder.fill", isOn: $settings.captureFiles)
                     }
                 }
 
@@ -822,7 +795,9 @@ struct SettingsSection<Content: View>: View {
                 .foregroundStyle(.primary)
 
             content
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -832,15 +807,20 @@ struct SettingsToggle: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        Toggle(isOn: $isOn) {
+        HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
         }
-        .toggleStyle(.switch)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -850,15 +830,17 @@ struct SettingsCheckbox: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        Toggle(isOn: $isOn) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .frame(width: 20)
-                    .foregroundStyle(.secondary)
-                Text(title)
-            }
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: icon)
+                .frame(width: 20)
+                .foregroundStyle(.secondary)
+            Text(title)
+            Spacer()
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
         }
-        .toggleStyle(.checkbox)
+        .frame(maxWidth: .infinity)
     }
 }
 

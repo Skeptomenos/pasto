@@ -75,7 +75,7 @@ extension URL {
 
 extension Comparable {
     /// Returns self clamped to the given range
-    func clamped(to range: ClosedRange<Self>) -> Self {
+    nonisolated func clamped(to range: ClosedRange<Self>) -> Self {
         min(max(self, range.lowerBound), range.upperBound)
     }
 }

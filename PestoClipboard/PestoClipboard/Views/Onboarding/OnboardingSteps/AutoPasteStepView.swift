@@ -32,7 +32,7 @@ struct AutoPasteStepView: View {
 
             VStack(spacing: 10) {
                 // Launch at Login toggle
-                Toggle(isOn: $launchAtLogin) {
+                HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Launch at login")
                             .font(.system(size: 13, weight: .medium))
@@ -40,8 +40,12 @@ struct AutoPasteStepView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("", isOn: $launchAtLogin)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                 }
-                .toggleStyle(.switch)
                 .padding(14)
                 .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -54,7 +58,7 @@ struct AutoPasteStepView: View {
                 }
 
                 // Auto-paste toggle
-                Toggle(isOn: $pasteAutomatically) {
+                HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Paste directly into active app")
                             .font(.system(size: 13, weight: .medium))
@@ -62,8 +66,12 @@ struct AutoPasteStepView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("", isOn: $pasteAutomatically)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                 }
-                .toggleStyle(.switch)
                 .padding(14)
                 .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -81,10 +89,7 @@ struct AutoPasteStepView: View {
                 }
 
                 // Screen sharing privacy toggle
-                Toggle(isOn: Binding(
-                    get: { !settings.showDuringScreenSharing },
-                    set: { settings.showDuringScreenSharing = !$0 }
-                )) {
+                HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Hide during screen sharing")
                             .font(.system(size: 13, weight: .medium))
@@ -92,8 +97,15 @@ struct AutoPasteStepView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Toggle("", isOn: Binding(
+                        get: { !settings.showDuringScreenSharing },
+                        set: { settings.showDuringScreenSharing = !$0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
                 }
-                .toggleStyle(.switch)
                 .padding(14)
                 .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
