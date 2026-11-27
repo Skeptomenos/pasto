@@ -199,7 +199,7 @@ struct PasteDrawerTopBarTests {
         #expect(titles.contains(String(localized: "Plain Text Mode")))
         #expect(titles.contains(String(localized: "Compact Mode")))
         #expect(titles.contains(String(localized: "Settings...")))
-        #expect(titles.contains(String(localized: "About")))
+        #expect(titles.contains(String(localized: "About Pasto")))
         #expect(titles.contains(String(localized: "Quit")))
 
         let pauseItem = menu.items.first { $0.title == String(localized: "Pause Clipboard") }

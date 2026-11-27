@@ -5,7 +5,7 @@ struct PersistenceController {
     static let shared = PersistenceController()
 
     private static let logger = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "PestoClipboard",
+        subsystem: Bundle.main.bundleIdentifier ?? "Pasto",
         category: "PersistenceController"
     )
 
@@ -15,7 +15,7 @@ struct PersistenceController {
     init(inMemory: Bool = false) {
         self.isInMemory = inMemory
         let model = Self.createManagedObjectModel()
-        container = NSPersistentContainer(name: "PestoClipboard", managedObjectModel: model)
+        container = NSPersistentContainer(name: "Pasto", managedObjectModel: model)
 
         let description = container.persistentStoreDescriptions.first
         if inMemory {
@@ -91,9 +91,9 @@ struct PersistenceController {
 
     private static func storeURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appFolder = appSupport.appendingPathComponent("PestoClipboard", isDirectory: true)
+        let appFolder = appSupport.appendingPathComponent("Pasto", isDirectory: true)
         try? FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
-        return appFolder.appendingPathComponent("PestoClipboard.sqlite")
+        return appFolder.appendingPathComponent("Pasto.sqlite")
     }
 
     private static func makeAttribute(

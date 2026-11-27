@@ -1,12 +1,12 @@
 .PHONY: generate build build-debug test clean install dmg bump-version locales-export locales-import locales-status
 
 PROJECT_NAME = PestoClipboard
-APP_NAME = Pesto Clipboard
+APP_NAME = Pasto
 PROJECT_DIR = PestoClipboard
 BUILD_DIR = build
 PROJECT_SPEC = $(PROJECT_DIR)/project.yml
 VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "dev")
-DMG_NAME = PestoClipboard-$(VERSION).dmg
+DMG_NAME = Pasto-$(VERSION).dmg
 
 # Generate the Xcode project from project.yml (the source of truth).
 # The .xcodeproj is not committed; regenerate it before any build.
@@ -44,7 +44,7 @@ dmg: build
 	@cp -R "$(BUILD_DIR)/Build/Products/Release/$(APP_NAME).app" dmg-contents/
 	@if command -v create-dmg &> /dev/null; then \
 		create-dmg \
-			--volname "Pesto Clipboard" \
+			--volname "Pasto" \
 			--window-pos 200 120 \
 			--window-size 600 400 \
 			--icon-size 100 \
@@ -54,7 +54,7 @@ dmg: build
 			"$(DMG_NAME)" \
 			dmg-contents/ || true; \
 	else \
-		hdiutil create -volname "Pesto Clipboard" -srcfolder dmg-contents -ov -format UDZO "$(DMG_NAME)"; \
+		hdiutil create -volname "Pasto" -srcfolder dmg-contents -ov -format UDZO "$(DMG_NAME)"; \
 	fi
 	@rm -rf dmg-contents
 	@echo "Created: $(DMG_NAME)"

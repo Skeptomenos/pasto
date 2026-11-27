@@ -83,8 +83,8 @@ class StatusBarController {
         guard let button = statusItem?.button else { return }
         let symbolName = isPaused ? "pause.rectangle" : "doc.on.clipboard"
         let description = isPaused
-            ? String(localized: "Pesto Clipboard (Paused)")
-            : String(localized: "Pesto Clipboard")
+            ? String(localized: "Pasto (Paused)")
+            : String(localized: "Pasto")
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)
             ?? NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: description)
         image?.isTemplate = true
@@ -161,7 +161,7 @@ class StatusBarController {
             keyEquivalent: ","
         )
         let aboutItem = NSMenuItem(
-            title: String(localized: "About"),
+            title: String(localized: "About Pasto"),
             action: #selector(showAboutAction),
             keyEquivalent: ""
         )

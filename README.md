@@ -1,8 +1,8 @@
-# Pesto Clipboard — Paste Edition
+# Pasto
 
-<img src="assets/app-icon.png" width="120" alt="Pesto Clipboard Icon">
+<img src="assets/app-icon.png" width="120" alt="Pasto Icon">
 
-A native macOS clipboard manager reimagined with the signature bottom-drawer shelf, rich visual cards, colored Pinboards, Power Search, Quick Look, and Paste Stack UX inspired by [Paste](https://pasteapp.io), built on top of [matthewpick/pesto-clipboard](https://github.com/matthewpick/pesto-clipboard).
+**Pasto** is a native macOS clipboard manager reimagined with the signature bottom-drawer shelf, rich visual cards, colored Pinboards, Power Search, Quick Look, and Paste Stack UX inspired by [Paste](https://pasteapp.io), forked from [matthewpick/pesto-clipboard](https://github.com/matthewpick/pesto-clipboard).
 
 ## Highlights
 
@@ -62,7 +62,7 @@ make dmg           # Package distributable DMG
 
 ## Data Storage & Privacy
 
-- Stored locally on-device in `~/Library/Application Support/PestoClipboard/` (Core Data SQLite + external binary data storage).
+- Stored locally on-device in `~/Library/Application Support/Pasto/` (Core Data SQLite + external binary data storage).
 - Password manager clipboard markers (`1Password`, `Bitwarden`, `LastPass`, `org.nspasteboard.ConcealedType`) are ignored by default.
 - Completely offline — only copied HTTP/HTTPS links optionally fetch OpenGraph page titles/thumbnails directly from the target URL on your Mac.
 

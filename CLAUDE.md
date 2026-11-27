@@ -6,7 +6,7 @@ This file provides guidance for AI coding agents working on this repository.
 
 ## Project Overview
 
-Pesto Clipboard (Paste Edition) is a macOS clipboard manager built with SwiftUI, AppKit, and Core Data, redesigned with Paste's (`pasteapp.io`) signature bottom-docked Liquid Glass drawer, colored Pinboards, rich visual cards, Power Search, Quick Look preview, and Paste Stack.
+Pasto is a macOS clipboard manager built with SwiftUI, AppKit, and Core Data, redesigned with Paste's (`pasteapp.io`) signature bottom-docked Liquid Glass drawer, colored Pinboards, rich visual cards, Power Search, Quick Look preview, and Paste Stack.
 
 ## Project Generation (XcodeGen)
 

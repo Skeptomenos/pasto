@@ -62,7 +62,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupGlobalHotkeys()
 
-        print("🍝 Pesto Clipboard (Paste UI) started - use Cmd+Shift+V to open")
+        print("✨ Pasto started - use Cmd+Shift+V to open")
 
         if isDemoShowcase || args.contains("--open-drawer") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in

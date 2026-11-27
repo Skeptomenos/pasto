@@ -115,7 +115,7 @@ struct GeneralSettingsView: View {
                 SettingsSection(title: "Startup") {
                     SettingsToggle(
                         title: "Launch at login",
-                        subtitle: "Automatically start Pesto Clipboard when you log in",
+                        subtitle: "Automatically start Pasto when you log in",
                         isOn: $settings.launchAtLogin
                     )
                     .onChange(of: settings.launchAtLogin) { _, newValue in

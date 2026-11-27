@@ -8,7 +8,7 @@ struct WelcomeStepView: View {
                 .padding(.top, 4)
 
             VStack(spacing: 6) {
-                Text("Welcome to Pesto Clipboard")
+                Text("Welcome to Pasto")
                     .font(.title2)
                     .fontWeight(.bold)
 

@@ -7,7 +7,7 @@ struct HeaderView: View {
 
     var body: some View {
         HStack {
-            Text("Pesto Clipboard")
+            Text("Pasto")
                 .font(.system(size: 13, weight: .semibold))
 
             Text("(\(itemCount))")

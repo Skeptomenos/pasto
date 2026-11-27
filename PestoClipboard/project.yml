@@ -1,6 +1,6 @@
 name: PestoClipboard
 options:
-  bundleIdPrefix: com.pestoclipboard
+  bundleIdPrefix: com.pasto
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
@@ -45,10 +45,11 @@ targets:
         com.apple.security.app-sandbox: false
     settings:
       base:
-        PRODUCT_NAME: "Pesto Clipboard"
-        PRODUCT_BUNDLE_IDENTIFIER: com.pestoclipboard.PestoClipboard
+        PRODUCT_NAME: "Pasto"
+        PRODUCT_MODULE_NAME: Pesto_Clipboard
+        PRODUCT_BUNDLE_IDENTIFIER: com.pasto.Pasto
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "Pesto Clipboard"
+        INFOPLIST_KEY_CFBundleDisplayName: "Pasto"
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
@@ -68,9 +69,9 @@ targets:
       - PestoClipboardTests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.pestoclipboard.PestoClipboardTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.pasto.PastoTests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pesto Clipboard.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Pesto Clipboard"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pasto.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Pasto"
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: PestoClipboard

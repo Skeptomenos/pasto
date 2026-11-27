@@ -26,7 +26,7 @@ class OnboardingWindowController {
             defer: false
         )
 
-        window?.title = "Welcome to Pesto Clipboard"
+        window?.title = "Welcome to Pasto"
         window?.contentView = hostingView
         window?.center()
         window?.isReleasedWhenClosed = false
