@@ -115,7 +115,7 @@ struct CardContextMenu: View {
             ForEach(viewModel.pinboards, id: \.id) { board in
                 Toggle(
                     isOn: Binding(
-                        get: { viewModel.historyManager.isItem(item, in: board) },
+                        get: { item.primaryPinboard == board },
                         set: { _ in viewModel.historyManager.toggleItem(item, in: board) }
                     )
                 ) {
@@ -127,17 +127,26 @@ struct CardContextMenu: View {
                 }
             }
 
+            if let assignedBoard = item.primaryPinboard {
+                Divider()
+                Button {
+                    viewModel.historyManager.clearItemCategory(item)
+                } label: {
+                    Label("Remove from \"\(assignedBoard.name)\"", systemImage: "pin.slash")
+                }
+            }
+
             if !viewModel.pinboards.isEmpty {
                 Divider()
             }
 
             Button {
-                viewModel.isCreatingPinboard = true
+                viewModel.presentCreatePinboard(with: item)
             } label: {
                 Label("Create Pinboard...", systemImage: "plus")
             }
         } label: {
-            Label("Pin", systemImage: "pin")
+            Label("Pin", systemImage: item.primaryPinboard != nil ? "pin.fill" : "pin")
         }
 
         Divider()

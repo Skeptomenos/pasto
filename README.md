@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/Skeptomenos/pasto/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.5.5-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20DMG-Pasto%20v0.5.6-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Pasto DMG" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20Universal-1D2438?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14+ Universal" />
   <img src="https://img.shields.io/badge/CLI%20%2B%20MCP-pasto%20Unix%20Socket-30D158?style=for-the-badge&logo=gnubash&logoColor=white" alt="pasto CLI + MCP" />
@@ -122,7 +122,7 @@ pasto status
 
 ### Option 1 — Download Prebuilt Universal DMG *(Recommended)*
 
-1. Download **[`Pasto-0.5.5.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer — **signed & notarized with Apple Developer ID**).
+1. Download **[`Pasto-0.5.6.dmg`](https://github.com/Skeptomenos/pasto/releases/latest)** (Universal `arm64` Apple Silicon + `x86_64` Intel, macOS 14 Sonoma or newer — **signed & notarized with Apple Developer ID**).
 2. Open the disk image and drag **Pasto** into **Applications**.
 3. Launch **Pasto** and press **`⇧⌘V`**! To enable the terminal command, click **Install `'pasto'` CLI** in **Settings → General**.
 

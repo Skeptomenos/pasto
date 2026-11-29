@@ -67,6 +67,73 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
+            // Pinboard category strip (3A)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    Button {
+                        viewModel.selectClipboardTab()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 10.5, weight: viewModel.selectedPinboard == nil ? .semibold : .regular))
+                            Text("Clipboard")
+                                .font(.system(size: 11.5, weight: viewModel.selectedPinboard == nil ? .semibold : .regular))
+                        }
+                        .foregroundStyle(viewModel.selectedPinboard == nil ? .primary : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(viewModel.selectedPinboard == nil ? Color.primary.opacity(0.11) : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(viewModel.pinboards) { board in
+                        let isSelected = viewModel.selectedPinboard == board
+                        Button {
+                            viewModel.togglePinboardFilter(board)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(board.swiftUIColor)
+                                    .frame(width: 8, height: 8)
+                                Text(board.name)
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule().fill(isSelected ? board.swiftUIColor.opacity(0.16) : Color.clear)
+                            )
+                            .overlay {
+                                if isSelected {
+                                    Capsule().strokeBorder(board.swiftUIColor.opacity(0.55), lineWidth: 1)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        viewModel.presentCreatePinboard()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "New Pinboard"))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+            }
+
+            Divider()
+
             if !hasAccessibilityPermission && settings.pasteAutomatically {
                 Button {
                     onDismiss()
@@ -132,6 +199,38 @@ struct MenuBarPopoverView: View {
         .onAppear {
             hasAccessibilityPermission = AccessibilityHelper.hasPermission
             viewModel.onPanelShow(previousAppName: targetAppProvider?()?.localizedName)
+        }
+        .onChange(of: viewModel.isCreatingPinboard) { _, creating in
+            if creating {
+                let itemToPin = viewModel.pendingItemForNewPinboard
+                viewModel.pendingItemForNewPinboard = nil
+                viewModel.isCreatingPinboard = false
+                onDismiss()
+                ItemModalsController.shared.showCreatePinboardWindow(
+                    historyManager: viewModel.historyManager,
+                    initialItem: itemToPin
+                )
+            }
+        }
+        .onChange(of: viewModel.itemToRename) { _, item in
+            if let item {
+                viewModel.itemToRename = nil
+                onDismiss()
+                ItemModalsController.shared.showRenameWindow(
+                    for: item,
+                    historyManager: viewModel.historyManager
+                )
+            }
+        }
+        .onChange(of: viewModel.itemToEdit) { _, item in
+            if let item {
+                viewModel.itemToEdit = nil
+                onDismiss()
+                EditWindowController.shared.showEditWindow(
+                    for: item,
+                    historyManager: viewModel.historyManager
+                )
+            }
         }
         .onKeyPress(.upArrow) {
             viewModel.moveSelection(by: -1)

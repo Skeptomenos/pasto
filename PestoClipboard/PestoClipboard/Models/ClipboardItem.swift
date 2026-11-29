@@ -152,14 +152,24 @@ public class ClipboardItem: NSManagedObject, Identifiable {
         return ColorParser.parse(textContent)
     }
 
-    var effectiveHeaderColorHex: String {
-        if let color = parsedColor {
-            return color.hex
+    var primaryPinboard: Pinboard? {
+        sortedPinboards.first { !$0.isDeleted && $0.managedObjectContext != nil }
+    }
+
+    /// Assigned category color hex (`nil` when unpinned so cards render a neutral header).
+    var categoryColorHex: String? {
+        primaryPinboard?.colorHex
+    }
+
+    /// Card header title: custom title if set, else assigned Pinboard name, else semantic card kind.
+    var effectiveHeaderTitle: String {
+        if let custom = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
         }
-        if let appHex = sourceAppColorHex, !appHex.isEmpty {
-            return appHex
+        if let board = primaryPinboard {
+            return board.name
         }
-        return cardKind.defaultHeaderHex
+        return cardKind.displayName
     }
 
     var sortedPinboards: [Pinboard] {

@@ -13,17 +13,26 @@ struct HistoryItemRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            // Star indicator (always visible, vertically centered)
+            // Category color indicator (always visible, vertically centered)
             Button {
                 onToggleStar()
             } label: {
-                Image(systemName: decorator.isPinned ? "star.fill" : "star")
-                    .font(.system(size: 13))
-                    .foregroundStyle(decorator.isPinned ? .yellow : .secondary.opacity(0.4))
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
+                Group {
+                    if let board = decorator.primaryPinboard {
+                        Circle()
+                            .fill(board.swiftUIColor)
+                            .frame(width: 10, height: 10)
+                    } else {
+                        Image(systemName: "pin")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary.opacity(0.35))
+                    }
+                }
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(decorator.primaryPinboard?.name ?? String(localized: "Pin to List"))
 
             // Content preview
             contentPreview

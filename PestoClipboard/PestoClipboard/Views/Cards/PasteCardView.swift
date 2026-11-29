@@ -27,29 +27,38 @@ struct PasteCardView: View {
 
     private var cardCornerRadius: CGFloat { 16 }
 
-    private var isColorCard: Bool {
-        decorator.cardKind == .color && decorator.parsedColor != nil
+    private var categoryColor: Color? {
+        guard let hex = decorator.categoryColorHex else { return nil }
+        return Color(hex: hex)
     }
 
-    private var headerColor: Color {
-        if let parsed = decorator.parsedColor, decorator.cardKind == .color {
-            return parsed.swiftUIColor
-        }
-        return Color(hex: decorator.headerColorHex) ?? .accentColor
+    private var prefersLightCategoryText: Bool {
+        guard let hex = decorator.categoryColorHex else { return false }
+        return ColorParser.parse(hex)?.prefersLightForeground ?? true
+    }
+
+    private var neutralHeaderBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.20, green: 0.206, blue: 0.232)
+            : Color(red: 0.935, green: 0.94, blue: 0.952)
     }
 
     private var cardSurfaceColor: Color {
-        if isColorCard, let parsed = decorator.parsedColor {
-            return parsed.swiftUIColor
-        }
-        return Self.surfaceColor(for: colorScheme)
+        Self.surfaceColor(for: colorScheme)
     }
 
-    private var headerForegroundColor: Color {
-        if decorator.cardKind == .color, decorator.parsedColor?.prefersLightForeground == false {
-            return Color.black.opacity(0.85)
+    private var headerPrimaryColor: Color {
+        if categoryColor != nil {
+            return prefersLightCategoryText ? Color.white : Color.black.opacity(0.86)
         }
-        return Color.white
+        return Color.primary
+    }
+
+    private var headerSecondaryColor: Color {
+        if categoryColor != nil {
+            return prefersLightCategoryText ? Color.white.opacity(0.84) : Color.black.opacity(0.64)
+        }
+        return Color.secondary
     }
 
     private var selectionRingColor: Color {
@@ -127,7 +136,7 @@ struct PasteCardView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(decorator.headerTitle)
                     .font(.system(size: isCompact ? 12 : 13, weight: .semibold))
-                    .foregroundStyle(headerForegroundColor)
+                    .foregroundStyle(headerPrimaryColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -139,7 +148,7 @@ struct PasteCardView: View {
                     )
                 )
                 .font(.system(size: isCompact ? 10 : 11, weight: .regular))
-                .foregroundStyle(headerForegroundColor.opacity(0.84))
+                .foregroundStyle(headerSecondaryColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
             }
@@ -153,15 +162,24 @@ struct PasteCardView: View {
         .frame(height: headerHeight)
         .frame(maxWidth: .infinity)
         .background {
-            if !isColorCard {
+            if let categoryColor {
                 ZStack {
-                    headerColor
+                    categoryColor
                     LinearGradient(
                         colors: [Color.white.opacity(0.10), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 }
+            } else {
+                neutralHeaderBackground
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if categoryColor == nil {
+                Rectangle()
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+                    .frame(height: 0.5)
             }
         }
     }
@@ -174,16 +192,20 @@ struct PasteCardView: View {
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: isCompact ? 26 : 34, height: isCompact ? 26 : 34)
-                .shadow(color: .black.opacity(0.20), radius: 3, x: 0, y: 1.5)
+                .shadow(color: .black.opacity(categoryColor != nil ? 0.20 : 0.12), radius: 3, x: 0, y: 1.5)
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: isCompact ? 6.5 : 8, style: .continuous)
-                    .fill(headerForegroundColor.opacity(0.22))
+                    .fill(
+                        categoryColor != nil
+                            ? headerPrimaryColor.opacity(0.20)
+                            : Color.primary.opacity(0.08)
+                    )
                     .frame(width: isCompact ? 24 : 28, height: isCompact ? 24 : 28)
 
                 Image(systemName: decorator.cardKind.systemImage)
                     .font(.system(size: isCompact ? 12 : 14, weight: .semibold))
-                    .foregroundStyle(headerForegroundColor)
+                    .foregroundStyle(categoryColor != nil ? headerPrimaryColor : Color.secondary)
             }
         }
     }

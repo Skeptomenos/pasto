@@ -236,4 +236,73 @@ struct PasteDrawerTopBarTests {
 
         controller.hidePanel()
     }
+
+    // MARK: - Pinboard Filter Toggle & Modal Window Tests
+
+    @Test func clickingPinboardPillTogglesBetweenFilteredListAndAllClipboardItems() {
+        let manager = createManager()
+        let monitor = ClipboardMonitor(historyManager: manager)
+        let viewModel = HistoryViewModel(historyManager: manager, clipboardMonitor: monitor)
+
+        let redBoard = manager.createPinboard(name: "Work", colorHex: PinboardColor.red.rawValue)
+        let greenBoard = manager.createPinboard(name: "Personal", colorHex: PinboardColor.green.rawValue)
+
+        let unpinned = manager.addTextItem("Unpinned note", rtfData: nil, sourceApp: nil)!
+        let workItem = manager.addTextItem("Work snippet", rtfData: nil, sourceApp: nil)!
+        let personalItem = manager.addTextItem("Personal snippet", rtfData: nil, sourceApp: nil)!
+        manager.addItem(workItem, to: redBoard)
+        manager.addItem(personalItem, to: greenBoard)
+
+        #expect(viewModel.selectedPinboard == nil)
+        #expect(viewModel.filteredItems.count == 3)
+        #expect(unpinned.categoryColorHex == nil)
+
+        // 1st click on Work -> shows only Work items
+        viewModel.togglePinboardFilter(redBoard)
+        #expect(viewModel.selectedPinboard == redBoard)
+        #expect(viewModel.filteredItems.map(\.id) == [workItem.id])
+
+        // Click on Personal -> switches directly to Personal items
+        viewModel.togglePinboardFilter(greenBoard)
+        #expect(viewModel.selectedPinboard == greenBoard)
+        #expect(viewModel.filteredItems.map(\.id) == [personalItem.id])
+
+        // 2nd click on already-selected Personal -> toggles back to all Clipboard items
+        viewModel.togglePinboardFilter(greenBoard)
+        #expect(viewModel.selectedPinboard == nil)
+        #expect(viewModel.filteredItems.count == 3)
+    }
+
+    @Test func createAndEditPinboardModalWindowsPresentCleanlyAboveDrawer() {
+        let manager = createManager()
+        let item = manager.addTextItem("Save me to a new list", rtfData: nil, sourceApp: nil)!
+
+        let drawer = FloatingPanel(contentView: Color.clear.frame(width: 400, height: 220))
+        drawer.showPanel()
+        #expect(drawer.isVisible)
+
+        ItemModalsController.shared.showCreatePinboardWindow(
+            historyManager: manager,
+            initialItem: item
+        )
+
+        let createWin = ItemModalsController.shared.activePinboardWindow
+        #expect(createWin != nil)
+        #expect(createWin?.isVisible == true)
+        #expect(createWin?.level == .floating)
+        // Ensures clicking inside the New Pinboard modal will NOT dismiss the drawer!
+        #expect(FloatingPanel.hasOtherVisibleAppWindow(excluding: drawer))
+        createWin?.close()
+
+        let board = manager.createPinboard(name: "Initial", colorHex: PinboardColor.orange.rawValue)
+        ItemModalsController.shared.showEditPinboardWindow(for: board, historyManager: manager)
+
+        let editWin = ItemModalsController.shared.activePinboardWindow
+        #expect(editWin != nil)
+        #expect(editWin?.isVisible == true)
+        #expect(editWin?.level == .floating)
+        editWin?.close()
+
+        drawer.orderOut(nil)
+    }
 }

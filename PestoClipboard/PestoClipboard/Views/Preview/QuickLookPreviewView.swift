@@ -122,27 +122,47 @@ struct QuickLookPreviewView: View {
         QuickLookMetrics.compute(for: item)
     }
 
+    private var categoryColor: Color? {
+        guard let hex = item.categoryColorHex else { return nil }
+        return Color(hex: hex)
+    }
+
     private var headerColor: Color {
-        Color(hex: item.effectiveHeaderColorHex) ?? Color.accentColor
+        if let categoryColor {
+            return categoryColor
+        }
+        return colorScheme == .dark
+            ? Color(red: 0.20, green: 0.206, blue: 0.232)
+            : Color(red: 0.935, green: 0.94, blue: 0.952)
+    }
+
+    private var headerAccentColor: Color {
+        categoryColor ?? Color.secondary
     }
 
     private var headerPrefersLightText: Bool {
-        ColorParser.parse(item.effectiveHeaderColorHex)?.prefersLightForeground ?? true
+        guard let hex = item.categoryColorHex else {
+            return colorScheme == .dark
+        }
+        return ColorParser.parse(hex)?.prefersLightForeground ?? true
     }
 
     private var headerPrimaryText: Color {
-        headerPrefersLightText ? .white : Color.black.opacity(0.86)
+        if categoryColor != nil {
+            return headerPrefersLightText ? .white : Color.black.opacity(0.86)
+        }
+        return Color.primary
     }
 
     private var headerSecondaryText: Color {
-        headerPrefersLightText ? Color.white.opacity(0.82) : Color.black.opacity(0.62)
+        if categoryColor != nil {
+            return headerPrefersLightText ? Color.white.opacity(0.82) : Color.black.opacity(0.62)
+        }
+        return Color.secondary
     }
 
     private var headerTitle: String {
-        if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return custom
-        }
-        return item.cardKind.displayName
+        item.effectiveHeaderTitle
     }
 
     private var sourceAppIcon: NSImage? {
@@ -257,18 +277,16 @@ struct QuickLookPreviewView: View {
                 }
             }
 
-            if !item.sortedPinboards.isEmpty {
+            if let board = item.primaryPinboard {
                 HStack(spacing: 4) {
-                    ForEach(item.sortedPinboards.prefix(4)) { board in
-                        Circle()
-                            .fill(board.swiftUIColor)
-                            .frame(width: 8, height: 8)
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.white.opacity(0.75), lineWidth: 1)
-                            )
-                            .help(board.name)
-                    }
+                    Circle()
+                        .fill(board.swiftUIColor)
+                        .frame(width: 8, height: 8)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.75), lineWidth: 1)
+                        )
+                        .help(board.name)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
@@ -287,6 +305,13 @@ struct QuickLookPreviewView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(headerColor)
+        .overlay(alignment: .bottom) {
+            if categoryColor == nil {
+                Rectangle()
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+                    .frame(height: 0.5)
+            }
+        }
     }
 
     @ViewBuilder
@@ -494,11 +519,11 @@ struct QuickLookPreviewView: View {
                     HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(headerColor.opacity(0.16))
+                                .fill(headerAccentColor.opacity(0.16))
                                 .frame(width: 48, height: 48)
                             Image(systemName: "globe")
                                 .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(headerColor)
+                                .foregroundStyle(headerAccentColor)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.urlHostDisplay ?? String(localized: "Web Link"))
@@ -731,29 +756,44 @@ struct QuickLookPreviewView: View {
     private var bottomActionBar: some View {
         HStack(spacing: 8) {
             Menu {
-                if historyManager.pinboards.isEmpty {
+                ForEach(historyManager.pinboards) { board in
                     Button {
-                        historyManager.togglePin(item)
+                        historyManager.toggleItem(item, in: board)
                     } label: {
-                        Label(
-                            item.isPinned ? String(localized: "Unstar") : String(localized: "Star Item"),
-                            systemImage: item.isPinned ? "star.slash" : "star.fill"
-                        )
-                    }
-                } else {
-                    ForEach(historyManager.pinboards) { board in
-                        Button {
-                            historyManager.toggleItem(item, in: board)
-                        } label: {
-                            HStack {
-                                Image(systemName: historyManager.isItem(item, in: board) ? "checkmark.circle.fill" : "circle")
-                                Text(board.name)
+                        HStack {
+                            Image(nsImage: CardContextMenu.pinboardDotImage(color: board.nsColor))
+                            Text(board.name)
+                            if item.primaryPinboard == board {
+                                Spacer()
+                                Image(systemName: "checkmark")
                             }
                         }
                     }
                 }
+
+                if let assignedBoard = item.primaryPinboard {
+                    Divider()
+                    Button {
+                        historyManager.clearItemCategory(item)
+                    } label: {
+                        Label("Remove from \"\(assignedBoard.name)\"", systemImage: "pin.slash")
+                    }
+                }
+
+                if !historyManager.pinboards.isEmpty {
+                    Divider()
+                }
+
+                Button {
+                    ItemModalsController.shared.showCreatePinboardWindow(
+                        historyManager: historyManager,
+                        initialItem: item
+                    )
+                } label: {
+                    Label("Create Pinboard...", systemImage: "plus")
+                }
             } label: {
-                Label("Pin", systemImage: item.isPinned ? "pin.fill" : "pin")
+                Label("Pin", systemImage: item.primaryPinboard != nil ? "pin.fill" : "pin")
                     .font(.system(size: 12, weight: .medium))
             }
             .menuStyle(.borderlessButton)

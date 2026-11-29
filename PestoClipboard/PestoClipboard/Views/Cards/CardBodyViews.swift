@@ -170,16 +170,10 @@ struct CardPinboardDots: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            if !pinboards.isEmpty {
-                ForEach(Array(pinboards.prefix(4)), id: \.id) { board in
-                    Circle()
-                        .fill(board.swiftUIColor)
-                        .frame(width: 6, height: 6)
-                }
-            } else if isPinned {
-                Image(systemName: "star.fill")
-                    .font(.system(size: 7.5))
-                    .foregroundStyle(.yellow)
+            if let board = pinboards.first {
+                Circle()
+                    .fill(board.swiftUIColor)
+                    .frame(width: 6, height: 6)
             }
         }
     }
@@ -358,7 +352,10 @@ struct LinkCardBodyView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var tintColor: Color {
-        Color(hex: decorator.headerColorHex) ?? .accentColor
+        if let hex = decorator.categoryColorHex, let color = Color(hex: hex) {
+            return color
+        }
+        return Color.secondary
     }
 
     var body: some View {
@@ -390,7 +387,7 @@ struct LinkCardBodyView: View {
                     .truncationMode(.tail)
 
                 HStack(spacing: 4) {
-                    if !decorator.pinboards.isEmpty || decorator.isPinned {
+                    if !decorator.pinboards.isEmpty {
                         CardPinboardDots(pinboards: decorator.pinboards, isPinned: decorator.isPinned)
                     }
 
@@ -521,7 +518,7 @@ struct ImageCardBodyView: View {
                         )
 
                     HStack {
-                        if !decorator.pinboards.isEmpty || decorator.isPinned {
+                        if !decorator.pinboards.isEmpty {
                             CardPinboardDots(pinboards: decorator.pinboards, isPinned: decorator.isPinned)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
@@ -602,6 +599,7 @@ struct ColorCardBodyView: View {
             .frame(height: 22)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(decorator.parsedColor?.swiftUIColor ?? Color.clear)
     }
 }
 
@@ -677,7 +675,7 @@ struct FileCardBodyView: View {
                     .truncationMode(.middle)
 
                 HStack(spacing: 4) {
-                    if !decorator.pinboards.isEmpty || decorator.isPinned {
+                    if !decorator.pinboards.isEmpty {
                         CardPinboardDots(pinboards: decorator.pinboards, isPinned: decorator.isPinned)
                     }
 

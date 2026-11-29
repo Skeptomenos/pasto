@@ -374,7 +374,10 @@ private struct PasteStackRowView: View {
     @State private var isHovering = false
 
     private var accentBarColor: Color {
-        Color(hex: item.effectiveHeaderColorHex) ?? Color.accentColor
+        if let hex = item.categoryColorHex, let color = Color(hex: hex) {
+            return color
+        }
+        return Color.secondary.opacity(0.32)
     }
 
     private var sourceIcon: NSImage? {

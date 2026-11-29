@@ -130,7 +130,7 @@ public final class UpdateManager: ObservableObject {
     private var activeCheckTask: Task<Void, Never>?
 
     public var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.5"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.6"
     }
 
     public var currentBuildString: String {

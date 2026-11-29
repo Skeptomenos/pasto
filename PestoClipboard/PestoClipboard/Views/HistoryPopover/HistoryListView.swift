@@ -14,7 +14,19 @@ struct HistoryListView: View {
                         decorator: decorator,
                         index: index + 1,
                         isSelected: index == viewModel.selectedIndex && !isSearchFocused,
-                        onToggleStar: { viewModel.historyManager.togglePin(decorator.item) }
+                        onToggleStar: {
+                            if let currentBoard = decorator.primaryPinboard {
+                                viewModel.historyManager.removeItem(decorator.item, from: currentBoard)
+                            } else if let targetBoard = viewModel.selectedPinboard ?? viewModel.pinboards.first {
+                                viewModel.historyManager.addItem(decorator.item, to: targetBoard)
+                            } else {
+                                onDismiss()
+                                ItemModalsController.shared.showCreatePinboardWindow(
+                                    historyManager: viewModel.historyManager,
+                                    initialItem: decorator.item
+                                )
+                            }
+                        }
                     )
                     .id(decorator.id)
                     .tag(decorator.id)
@@ -43,7 +55,7 @@ struct HistoryListView: View {
                         }
                     }
                     .contextMenu {
-                        ItemContextMenu(
+                        CardContextMenu(
                             item: decorator.item,
                             index: index,
                             viewModel: viewModel,
@@ -83,55 +95,6 @@ struct HistoryListView: View {
             withAnimation {
                 proxy.scrollTo(viewModel.filteredDecorators[index].id, anchor: .center)
             }
-        }
-    }
-}
-
-// MARK: - Item Context Menu
-
-struct ItemContextMenu: View {
-    let item: ClipboardItem
-    let index: Int
-    @ObservedObject var viewModel: HistoryViewModel
-    let onDismiss: () -> Void
-
-    var body: some View {
-        Button {
-            viewModel.copyToClipboard(item)
-        } label: {
-            Label("Copy to Clipboard", systemImage: "doc.on.doc")
-        }
-
-        Divider()
-
-        Button {
-            viewModel.pasteItemAtIndex(index, asPlainText: false, onDismiss: onDismiss)
-        } label: {
-            Label("Paste as Original", systemImage: "doc.richtext")
-        }
-
-        Button {
-            viewModel.pasteItemAtIndex(index, asPlainText: true, onDismiss: onDismiss)
-        } label: {
-            Label("Paste as Plaintext", systemImage: "textformat")
-        }
-
-        if item.itemType == .text || item.itemType == .rtf {
-            Divider()
-
-            Button {
-                viewModel.itemToEdit = item
-            } label: {
-                Label("Edit", systemImage: "pencil")
-            }
-        }
-
-        Divider()
-
-        Button(role: .destructive) {
-            viewModel.historyManager.deleteItem(item)
-        } label: {
-            Label("Delete", systemImage: "trash")
         }
     }
 }

@@ -13,7 +13,202 @@ final class ItemModalsController {
     private var newItemWindow: NSWindow?
     private var newItemDelegate: ModalWindowDelegate?
 
-    private init() {}
+    private var pinboardWindow: NSWindow?
+    private var pinboardDelegate: ModalWindowDelegate?
+    private var openProtectionUntil: TimeInterval = 0
+    private var resignObserver: NSObjectProtocol?
+
+    var activePinboardWindow: NSWindow? {
+        pinboardWindow
+    }
+
+    private init() {
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleApplicationDidResignActive()
+            }
+        }
+    }
+
+    private func handleApplicationDidResignActive() {
+        guard ProcessInfo.processInfo.systemUptime < openProtectionUntil else { return }
+        let activeModal = [pinboardWindow, renameWindow, newItemWindow].compactMap { $0 }.first { $0.isVisible }
+        guard let activeModal else { return }
+        DispatchQueue.main.async {
+            guard activeModal.isVisible else { return }
+            NSApp.activate()
+            activeModal.orderFrontRegardless()
+            activeModal.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func presentModalWindow(_ window: NSWindow) {
+        openProtectionUntil = ProcessInfo.processInfo.systemUptime + 0.55
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.center()
+        NSApp.activate()
+        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.main.perform(inModes: [.default]) { [weak window] in
+            MainActor.assumeIsolated {
+                guard let window, window.isVisible else { return }
+                NSApp.activate()
+                window.orderFrontRegardless()
+                window.makeKeyAndOrderFront(nil)
+                Self.focusFirstTextInput(in: window)
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak window] in
+            guard let window, window.isVisible else { return }
+            NSApp.activate()
+            window.orderFrontRegardless()
+            window.makeKeyAndOrderFront(nil)
+            Self.focusFirstTextInput(in: window)
+        }
+    }
+
+    private static func focusFirstTextInput(in window: NSWindow) {
+        if window.firstResponder is NSTextView {
+            return
+        }
+        guard let root = window.contentView else { return }
+        if let textField = firstEditableTextField(in: root) {
+            window.makeFirstResponder(textField)
+        }
+    }
+
+    private static func firstEditableTextField(in view: NSView) -> NSTextField? {
+        if let tf = view as? NSTextField, tf.isEditable, tf.acceptsFirstResponder {
+            return tf
+        }
+        for subview in view.subviews {
+            if let found = firstEditableTextField(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func restoreDrawerFocusIfVisible() {
+        DispatchQueue.main.async {
+            let hasOtherModal = [self.pinboardWindow, self.renameWindow, self.newItemWindow]
+                .compactMap { $0 }
+                .contains { $0.isVisible }
+            guard !hasOtherModal else { return }
+            if let panel = NSApp.windows.compactMap({ $0 as? FloatingPanel }).first(where: \.isVisible) {
+                panel.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    // MARK: - Create & Edit Pinboard Modals
+
+    func showCreatePinboardWindow(
+        historyManager: ClipboardHistoryManager,
+        initialItem: ClipboardItem? = nil,
+        onCreated: ((Pinboard) -> Void)? = nil
+    ) {
+        pinboardWindow?.close()
+        pinboardWindow = nil
+        pinboardDelegate = nil
+
+        let summary: String? = initialItem.map { item in
+            let text = item.effectiveHeaderTitle
+            let detail = item.displayText
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? text : String(detail.prefix(36))
+        }
+
+        let height: CGFloat = (summary != nil) ? 236 : 216
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: height),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = String(localized: "New Pinboard")
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+
+        let delegate = ModalWindowDelegate { [weak self] in
+            self?.openProtectionUntil = 0
+            self?.pinboardWindow = nil
+            self?.pinboardDelegate = nil
+            self?.restoreDrawerFocusIfVisible()
+        }
+        window.delegate = delegate
+        pinboardDelegate = delegate
+
+        let view = CreatePinboardPopover(
+            initialItemSummary: summary,
+            onCreate: { [weak self] name, color in
+                let created = historyManager.createPinboard(name: name, colorHex: color.rawValue)
+                if let initialItem, !initialItem.isDeleted {
+                    historyManager.addItem(initialItem, to: created)
+                }
+                onCreated?(created)
+                self?.pinboardWindow?.close()
+            },
+            onCancel: { [weak self] in
+                self?.pinboardWindow?.close()
+            }
+        )
+
+        window.contentView = NSHostingView(rootView: view)
+        pinboardWindow = window
+        presentModalWindow(window)
+    }
+
+    func showEditPinboardWindow(
+        for pinboard: Pinboard,
+        historyManager: ClipboardHistoryManager
+    ) {
+        pinboardWindow?.close()
+        pinboardWindow = nil
+        pinboardDelegate = nil
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 216),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = String(localized: "Edit Pinboard")
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+
+        let delegate = ModalWindowDelegate { [weak self] in
+            self?.openProtectionUntil = 0
+            self?.pinboardWindow = nil
+            self?.pinboardDelegate = nil
+            self?.restoreDrawerFocusIfVisible()
+        }
+        window.delegate = delegate
+        pinboardDelegate = delegate
+
+        let view = RenamePinboardPopover(
+            pinboard: pinboard,
+            onSave: { [weak self] newName, newColor in
+                historyManager.renamePinboard(pinboard, newName: newName)
+                historyManager.updatePinboardColor(pinboard, colorHex: newColor.rawValue)
+                self?.pinboardWindow?.close()
+            },
+            onCancel: { [weak self] in
+                self?.pinboardWindow?.close()
+            }
+        )
+
+        window.contentView = NSHostingView(rootView: view)
+        pinboardWindow = window
+        presentModalWindow(window)
+    }
 
     // MARK: - Rename Item Modal (⌘R)
 
@@ -33,15 +228,17 @@ final class ItemModalsController {
         window.level = .floating
 
         let delegate = ModalWindowDelegate { [weak self] in
+            self?.openProtectionUntil = 0
             self?.renameWindow = nil
             self?.renameDelegate = nil
+            self?.restoreDrawerFocusIfVisible()
         }
         window.delegate = delegate
         renameDelegate = delegate
 
         let view = RenameItemModalView(
             initialTitle: item.customTitle ?? "",
-            fallbackName: item.cardKind.displayName,
+            fallbackName: item.primaryPinboard?.name ?? item.cardKind.displayName,
             onSave: { newTitle in
                 historyManager.renameItem(item, newTitle: newTitle)
             },
@@ -51,19 +248,8 @@ final class ItemModalsController {
         )
 
         window.contentView = NSHostingView(rootView: view)
-        window.center()
-        NSApp.activate()
-        window.orderFrontRegardless()
-        window.makeKeyAndOrderFront(nil)
-        RunLoop.main.perform(inModes: [.default]) { [weak window] in
-            MainActor.assumeIsolated {
-                guard let window, window.isVisible else { return }
-                NSApp.activate()
-                window.makeKeyAndOrderFront(nil)
-            }
-        }
-
         renameWindow = window
+        presentModalWindow(window)
     }
 
     // MARK: - New Text Item Modal (⌘N)
@@ -88,8 +274,10 @@ final class ItemModalsController {
         window.level = .floating
 
         let delegate = ModalWindowDelegate { [weak self] in
+            self?.openProtectionUntil = 0
             self?.newItemWindow = nil
             self?.newItemDelegate = nil
+            self?.restoreDrawerFocusIfVisible()
         }
         window.delegate = delegate
         newItemDelegate = delegate
@@ -106,19 +294,8 @@ final class ItemModalsController {
         )
 
         window.contentView = NSHostingView(rootView: view)
-        window.center()
-        NSApp.activate()
-        window.orderFrontRegardless()
-        window.makeKeyAndOrderFront(nil)
-        RunLoop.main.perform(inModes: [.default]) { [weak window] in
-            MainActor.assumeIsolated {
-                guard let window, window.isVisible else { return }
-                NSApp.activate()
-                window.makeKeyAndOrderFront(nil)
-            }
-        }
-
         newItemWindow = window
+        presentModalWindow(window)
     }
 }
 

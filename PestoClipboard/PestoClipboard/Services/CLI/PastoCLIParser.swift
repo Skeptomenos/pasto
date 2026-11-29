@@ -26,7 +26,7 @@ public enum PastoCLIParseError: LocalizedError, Equatable, Sendable {
 }
 
 public enum PastoCLIParser {
-    public nonisolated static let versionString = "pasto 0.5.5"
+    public nonisolated static let versionString = "pasto 0.5.6"
 
     public nonisolated static let helpText = """
     pasto — Command-line interface for Pasto visual clipboard manager

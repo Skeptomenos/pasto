@@ -89,6 +89,7 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         self.maxItemsOverride = maxItems
         fetchItems()
         fetchPinboards()
+        normalizeSinglePinboardMembershipIfNeeded()
 
         SettingsManager.shared.$sortOrder
             .dropFirst()
@@ -192,11 +193,13 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         guard !trimmed.isEmpty else { return }
         pinboard.name = trimmed
         savePinboardsAndRefresh()
+        objectWillChange.send()
     }
 
     func updatePinboardColor(_ pinboard: Pinboard, colorHex: String) {
         pinboard.colorHex = colorHex
         savePinboardsAndRefresh()
+        objectWillChange.send()
     }
 
     func movePinboard(from sourceIndex: Int, to destinationIndex: Int) {
@@ -210,6 +213,7 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
             board.sortOrder = Int16(idx)
         }
         savePinboardsAndRefresh()
+        objectWillChange.send()
     }
 
     func deletePinboard(_ pinboard: Pinboard) {
@@ -217,6 +221,7 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         viewContext.delete(pinboard)
         for item in affectedItems {
             let remaining = (item.pinboards ?? []).filter { $0 != pinboard && !$0.isDeleted }
+            item.pinboards = Set(remaining)
             if remaining.isEmpty {
                 item.isPinned = false
             }
@@ -225,10 +230,9 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         fetchPinboards()
     }
 
+    /// Assigns `item` exclusively to `pinboard` (single category per card), moving it from any prior Pinboard.
     func addItem(_ item: ClipboardItem, to pinboard: Pinboard) {
-        var current = item.pinboards ?? []
-        current.insert(pinboard)
-        item.pinboards = current
+        item.pinboards = [pinboard]
         item.isPinned = true
         saveAndRefresh()
         fetchPinboards()
@@ -243,6 +247,30 @@ class ClipboardHistoryManager: ObservableObject, ClipboardHistoryManaging {
         }
         saveAndRefresh()
         fetchPinboards()
+    }
+
+    func clearItemCategory(_ item: ClipboardItem) {
+        item.pinboards = []
+        item.isPinned = false
+        saveAndRefresh()
+        fetchPinboards()
+    }
+
+    /// Ensures any legacy items previously assigned to multiple Pinboards keep only their primary Pinboard.
+    private func normalizeSinglePinboardMembershipIfNeeded() {
+        var didChange = false
+        for item in items {
+            let boards = item.sortedPinboards.filter { !$0.isDeleted }
+            if boards.count > 1, let primary = boards.first {
+                item.pinboards = [primary]
+                item.isPinned = true
+                didChange = true
+            }
+        }
+        if didChange {
+            saveAndRefresh()
+            fetchPinboards()
+        }
     }
 
     func toggleItem(_ item: ClipboardItem, in pinboard: Pinboard) {

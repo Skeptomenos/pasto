@@ -361,7 +361,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         """
         if let textItem = manager.addTextItem(noteBody, rtfData: nil, sourceApp: notesApp) {
             textItem.createdAt = Date().addingTimeInterval(-420)
-            manager.addItem(textItem, to: notesBoard)
             manager.addItem(textItem, to: emailBoard)
         }
 

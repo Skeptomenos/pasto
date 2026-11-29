@@ -43,6 +43,7 @@ class HistoryViewModel: ObservableObject {
     @Published var itemToRename: ClipboardItem?
     @Published var isCreatingNewItem: Bool = false
     @Published var isCreatingPinboard: Bool = false
+    @Published var pendingItemForNewPinboard: ClipboardItem?
     @Published var pinboardToEdit: Pinboard?
 
     /// Name of the frontmost app that Paste will paste back into (e.g., "Safari", "Mail", "Xcode").
@@ -250,6 +251,21 @@ class HistoryViewModel: ObservableObject {
         selectedPinboard = pinboard
         selectedIndex = filteredItems.isEmpty ? -1 : 0
         selectionScrollTrigger += 1
+    }
+
+    /// Click-to-filter toggle (3A): clicking a Pinboard selects it; clicking the active Pinboard
+    /// a second time returns to the full `Clipboard` history view.
+    func togglePinboardFilter(_ pinboard: Pinboard) {
+        if selectedPinboard == pinboard {
+            selectClipboardTab()
+        } else {
+            selectPinboard(pinboard)
+        }
+    }
+
+    func presentCreatePinboard(with initialItem: ClipboardItem? = nil) {
+        pendingItemForNewPinboard = initialItem
+        isCreatingPinboard = true
     }
 
     func selectNextPinboard() {

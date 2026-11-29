@@ -41,7 +41,8 @@ class ClipboardItemDecorator: ObservableObject, Identifiable, Hashable {
     var sourceAppBundleID: String? { item.sourceAppBundleID }
     var sourceAppName: String? { item.sourceAppName }
     var sourceAppPath: String? { item.sourceAppPath }
-    var headerColorHex: String { item.effectiveHeaderColorHex }
+    var primaryPinboard: Pinboard? { item.primaryPinboard }
+    var categoryColorHex: String? { item.categoryColorHex }
     var parsedColor: ParsedColor? { item.parsedColor }
     var detectedURL: String? { item.detectedURL }
     var urlValue: URL? { item.urlValue }
@@ -58,12 +59,9 @@ class ClipboardItemDecorator: ObservableObject, Identifiable, Hashable {
         SourceAppHelper.shared.icon(bundleID: item.sourceAppBundleID, bundlePath: item.sourceAppPath)
     }
 
-    /// Title displayed in the colored card header (uses custom title if set, else semantic Paste type name).
+    /// Title displayed in the card header: custom title if set, else Pinboard category name, else card kind.
     var headerTitle: String {
-        if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return custom
-        }
-        return item.cardKind.displayName
+        item.effectiveHeaderTitle
     }
 
     init(item: ClipboardItem) {

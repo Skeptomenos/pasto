@@ -38,9 +38,10 @@ struct PinboardColorSwatchGrid: View {
     }
 }
 
-// MARK: - Create Pinboard Popover
+// MARK: - Create Pinboard Modal View
 
 struct CreatePinboardPopover: View {
+    var initialItemSummary: String? = nil
     let onCreate: (String, PinboardColor) -> Void
     let onCancel: () -> Void
 
@@ -53,14 +54,24 @@ struct CreatePinboardPopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("New Pinboard")
-                .font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("New Pinboard")
+                    .font(.system(size: 14, weight: .semibold))
+
+                if let initialItemSummary, !initialItemSummary.isEmpty {
+                    Text("Saves \"\(initialItemSummary)\" into this list.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
 
             HStack(spacing: 8) {
                 Circle()
                     .fill(selectedColor.color)
-                    .frame(width: 10, height: 10)
+                    .frame(width: 11, height: 11)
 
                 TextField("Pinboard Name", text: $name)
                     .textFieldStyle(.roundedBorder)
@@ -75,25 +86,30 @@ struct CreatePinboardPopover: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 2)
 
+            Spacer(minLength: 0)
+
             HStack {
                 Spacer()
                 Button("Cancel") {
                     onCancel()
                 }
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(.escape, modifiers: [])
 
                 Button("Create") {
                     submitIfValid()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(trimmedName.isEmpty)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.return, modifiers: [])
             }
         }
-        .padding(14)
-        .frame(width: 244)
+        .padding(18)
+        .frame(width: 300)
         .onAppear {
             isNameFocused = true
+            DispatchQueue.main.async {
+                isNameFocused = true
+            }
         }
     }
 
@@ -103,7 +119,7 @@ struct CreatePinboardPopover: View {
     }
 }
 
-// MARK: - Rename Pinboard Popover
+// MARK: - Edit Pinboard Modal View
 
 struct RenamePinboardPopover: View {
     let pinboard: Pinboard
@@ -131,14 +147,14 @@ struct RenamePinboardPopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Edit Pinboard")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
 
             HStack(spacing: 8) {
                 Circle()
                     .fill(selectedColor.color)
-                    .frame(width: 10, height: 10)
+                    .frame(width: 11, height: 11)
 
                 TextField("Pinboard Name", text: $name)
                     .textFieldStyle(.roundedBorder)
@@ -153,25 +169,30 @@ struct RenamePinboardPopover: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 2)
 
+            Spacer(minLength: 0)
+
             HStack {
                 Spacer()
                 Button("Cancel") {
                     onCancel()
                 }
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(.escape, modifiers: [])
 
                 Button("Save") {
                     submitIfValid()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(trimmedName.isEmpty)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.return, modifiers: [])
             }
         }
-        .padding(14)
-        .frame(width: 244)
+        .padding(18)
+        .frame(width: 300)
         .onAppear {
             isNameFocused = true
+            DispatchQueue.main.async {
+                isNameFocused = true
+            }
         }
     }
 

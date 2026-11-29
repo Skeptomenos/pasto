@@ -159,6 +159,31 @@ struct HistoryView: View {
                 viewModel.isCreatingNewItem = false
             }
         }
+        .onChange(of: viewModel.isCreatingPinboard) { _, creating in
+            if creating {
+                let itemToPin = viewModel.pendingItemForNewPinboard
+                viewModel.pendingItemForNewPinboard = nil
+                viewModel.isCreatingPinboard = false
+                ItemModalsController.shared.showCreatePinboardWindow(
+                    historyManager: viewModel.historyManager,
+                    initialItem: itemToPin,
+                    onCreated: { created in
+                        if itemToPin == nil || viewModel.selectedPinboard != nil {
+                            viewModel.selectPinboard(created)
+                        }
+                    }
+                )
+            }
+        }
+        .onChange(of: viewModel.pinboardToEdit) { _, target in
+            if let board = target {
+                viewModel.pinboardToEdit = nil
+                ItemModalsController.shared.showEditPinboardWindow(
+                    for: board,
+                    historyManager: viewModel.historyManager
+                )
+            }
+        }
         .alert(
             "Error",
             isPresented: errorAlertBinding,

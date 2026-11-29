@@ -81,9 +81,9 @@ struct PasteFoundationTests {
         #expect(item.imageDimensionsText != nil)
     }
 
-    // MARK: - Pinboards CRUD & Membership Tests
+    // MARK: - Pinboards CRUD, Single-Category Membership & Card Color/Title Tests
 
-    @Test func pinboardLifecycleAndMultiBoardMembership() {
+    @Test func pinboardLifecycleSingleCategoryColorAndHeaderTitle() {
         let manager = createManager()
         let linksBoard = manager.createPinboard(name: "Useful Links", colorHex: PinboardColor.red.rawValue)
         let codeBoard = manager.createPinboard(name: "Code Snippets", colorHex: PinboardColor.blue.rawValue)
@@ -92,26 +92,53 @@ struct PasteFoundationTests {
         #expect(manager.pinboards[0].name == "Useful Links")
         #expect(manager.pinboards[1].name == "Code Snippets")
 
-        let item = manager.addTextItem("https://github.com/Skeptomenos/pesto-clipboard", rtfData: nil, sourceApp: nil)!
+        let safariApp = SourceAppInfo(bundleID: "com.apple.Safari", name: "Safari", bundlePath: nil, colorHex: "#0A84FF")
+        let item = manager.addTextItem("https://github.com/Skeptomenos/pasto", rtfData: nil, sourceApp: safariApp)!
+        let decorator = ClipboardItemDecorator(item: item)
+
+        // 1A & 4A: Unpinned item has neutral header (nil category color) and card kind title
         #expect(item.isPinned == false)
+        #expect(item.primaryPinboard == nil)
+        #expect(item.categoryColorHex == nil)
+        #expect(decorator.categoryColorHex == nil)
+        #expect(decorator.headerTitle == "Link")
 
-        // Pin to two pinboards simultaneously
+        // Assign to first Pinboard -> takes Useful Links' red color and list name
         manager.addItem(item, to: linksBoard)
+        #expect(item.isPinned == true)
+        #expect(item.sortedPinboards == [linksBoard])
+        #expect(linksBoard.itemCount == 1)
+        #expect(decorator.categoryColorHex == PinboardColor.red.rawValue)
+        #expect(decorator.headerTitle == "Useful Links")
+
+        // 2A: Assigning to second Pinboard moves item exclusively to Code Snippets
         manager.addItem(item, to: codeBoard)
-
         #expect(item.isPinned == true)
-        #expect(item.sortedPinboards.count == 2)
+        #expect(item.sortedPinboards == [codeBoard])
+        #expect(linksBoard.itemCount == 0)
+        #expect(codeBoard.itemCount == 1)
+        #expect(decorator.categoryColorHex == PinboardColor.blue.rawValue)
+        #expect(decorator.headerTitle == "Code Snippets")
 
-        // Removing from one pinboard keeps it pinned in the other
-        manager.removeItem(item, from: linksBoard)
-        #expect(item.isPinned == true)
-        #expect(item.sortedPinboards.count == 1)
-        #expect(item.sortedPinboards.first == codeBoard)
+        // 4A: Custom title overrides Pinboard name; clearing custom title restores Pinboard name
+        manager.renameItem(item, newTitle: "Pasto Repo")
+        #expect(decorator.headerTitle == "Pasto Repo")
+        manager.renameItem(item, newTitle: nil)
+        #expect(decorator.headerTitle == "Code Snippets")
 
-        // Deleting the last pinboard unpins the item without deleting it from Clipboard History
+        // Recoloring & renaming Pinboard updates card header color and title immediately
+        manager.updatePinboardColor(codeBoard, colorHex: PinboardColor.green.rawValue)
+        manager.renamePinboard(codeBoard, newName: "Dev Links")
+        #expect(decorator.categoryColorHex == PinboardColor.green.rawValue)
+        #expect(decorator.headerTitle == "Dev Links")
+
+        // Deleting the Pinboard unpins the item back to neutral without deleting it from Clipboard History
         manager.deletePinboard(codeBoard)
         #expect(manager.items.contains { $0.id == item.id })
         #expect(item.isPinned == false)
+        #expect(item.primaryPinboard == nil)
+        #expect(decorator.categoryColorHex == nil)
+        #expect(decorator.headerTitle == "Link")
     }
 
     @Test func deletingSelectedItemInsidePinboardOnlyUnpinsIt() {

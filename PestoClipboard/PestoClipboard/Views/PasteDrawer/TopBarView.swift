@@ -227,7 +227,7 @@ struct TopBarView: View {
 
                 // Add Pinboard (+) button
                 Button {
-                    viewModel.isCreatingPinboard = true
+                    viewModel.presentCreatePinboard()
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 13, weight: .medium))
@@ -237,21 +237,6 @@ struct TopBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(String(localized: "New Pinboard"))
-                .popover(isPresented: $viewModel.isCreatingPinboard, arrowEdge: .bottom) {
-                    CreatePinboardPopover(
-                        onCreate: { name, color in
-                            let created = viewModel.historyManager.createPinboard(
-                                name: name,
-                                colorHex: color.rawValue
-                            )
-                            viewModel.isCreatingPinboard = false
-                            viewModel.selectPinboard(created)
-                        },
-                        onCancel: {
-                            viewModel.isCreatingPinboard = false
-                        }
-                    )
-                }
             }
             .layoutPriority(1)
 
@@ -308,6 +293,18 @@ struct TopBarView: View {
                     viewModel: viewModel
                 )
             }
+
+            Button {
+                viewModel.presentCreatePinboard()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "New Pinboard"))
         }
     }
 
@@ -496,7 +493,7 @@ private struct ClipboardTabPill: View {
     }
 }
 
-// MARK: - Pinboard Tab Pill (with Drag-and-Drop + Context Menu + Rename Popover)
+// MARK: - Pinboard Tab Pill (with Drag-and-Drop + Context Menu + Toggle Selection)
 
 private struct PinboardTabPill: View {
     @ObservedObject var pinboard: Pinboard
@@ -507,19 +504,24 @@ private struct PinboardTabPill: View {
 
     @State private var isHovered = false
     @State private var isDropTargeted = false
-    @State private var isRenamePopoverPresented = false
 
     var body: some View {
         Button {
-            viewModel.selectPinboard(pinboard)
+            viewModel.togglePinboardFilter(pinboard)
         } label: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(pinboard.swiftUIColor)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 9, height: 9)
+                    .overlay {
+                        if isSelected {
+                            Circle()
+                                .strokeBorder(Color.white.opacity(0.85), lineWidth: 1)
+                        }
+                    }
 
                 Text(pinboard.name)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
             }
@@ -533,6 +535,9 @@ private struct PinboardTabPill: View {
                 if isDropTargeted {
                     Capsule()
                         .strokeBorder(pinboard.swiftUIColor, lineWidth: 1.5)
+                } else if isSelected {
+                    Capsule()
+                        .strokeBorder(pinboard.swiftUIColor.opacity(0.55), lineWidth: 1)
                 }
             }
             .contentShape(Capsule())
@@ -545,7 +550,7 @@ private struct PinboardTabPill: View {
         }
         .contextMenu {
             Button {
-                isRenamePopoverPresented = true
+                viewModel.pinboardToEdit = pinboard
             } label: {
                 Label("Rename Pinboard...", systemImage: "pencil")
             }
@@ -594,25 +599,6 @@ private struct PinboardTabPill: View {
                 Label("Delete Pinboard", systemImage: "trash")
             }
         }
-        .popover(isPresented: $isRenamePopoverPresented, arrowEdge: .bottom) {
-            RenamePinboardPopover(
-                pinboard: pinboard,
-                onSave: { newName, newColor in
-                    viewModel.historyManager.renamePinboard(pinboard, newName: newName)
-                    viewModel.historyManager.updatePinboardColor(pinboard, colorHex: newColor.rawValue)
-                    isRenamePopoverPresented = false
-                },
-                onCancel: {
-                    isRenamePopoverPresented = false
-                }
-            )
-        }
-        .onChange(of: viewModel.pinboardToEdit) { _, target in
-            if target == pinboard {
-                isRenamePopoverPresented = true
-                viewModel.pinboardToEdit = nil
-            }
-        }
     }
 
     private var backgroundFill: Color {
@@ -620,7 +606,7 @@ private struct PinboardTabPill: View {
             return pinboard.swiftUIColor.opacity(0.25)
         }
         if isSelected {
-            return Color.primary.opacity(0.11)
+            return pinboard.swiftUIColor.opacity(0.16)
         }
         if isHovered {
             return Color.primary.opacity(0.05)
@@ -640,7 +626,7 @@ private struct CompactPinboardDotButton: View {
 
     var body: some View {
         Button {
-            viewModel.selectPinboard(pinboard)
+            viewModel.togglePinboardFilter(pinboard)
         } label: {
             ZStack {
                 if isDropTargeted {
