@@ -77,3 +77,8 @@ dmg-contents/
 *.mobileprovision
 *.provisionprofile
 AuthKey_*.p8
+
+# Blood + Rune rewrite
+/ui/target/
+/core/.blood/
+/core/pasto

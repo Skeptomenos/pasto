@@ -1,0 +1,149 @@
+/// Wire types for the Pasto socket: one JSON object per line. See docs/rewrite/CONTRACT.md.
+namespace pasto.protocol
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    @std.Json(rename: "launchAtLogin", default: true, omit_empty: true) pub launch_at_login: Option<bool>,
+    @std.Json(rename: "checkForUpdatesAutomatically", default: true, omit_empty: true) pub check_for_updates_automatically: Option<bool>,
+    @std.Json(rename: "pasteAutomatically", default: true, omit_empty: true) pub paste_automatically: Option<bool>,
+    @std.Json(rename: "plainTextMode", default: true, omit_empty: true) pub plain_text_mode: Option<bool>,
+    @std.Json(rename: "isPaused", default: true, omit_empty: true) pub is_paused: Option<bool>,
+    @std.Json(rename: "hasCompletedOnboarding", default: true, omit_empty: true) pub has_completed_onboarding: Option<bool>,
+    @std.Json(rename: "useTransparentBackground", default: true, omit_empty: true) pub use_transparent_background: Option<bool>,
+    @std.Json(rename: "compactMode", default: true, omit_empty: true) pub compact_mode: Option<bool>,
+    @std.Json(rename: "drawerHeight", default: true, omit_empty: true) pub drawer_height: Option<i64>,
+    @std.Json(rename: "showDuringScreenSharing", default: true, omit_empty: true) pub show_during_screen_sharing: Option<bool>,
+    @std.Json(rename: "soundEffectsEnabled", default: true, omit_empty: true) pub sound_effects_enabled: Option<bool>,
+    @std.Json(rename: "cyclePinboardsOnRepeatShortcut", default: true, omit_empty: true) pub cycle_pinboards_on_repeat_shortcut: Option<bool>,
+    @std.Json(rename: "menuBarClickOpensPopoverList", default: true, omit_empty: true) pub menu_bar_click_opens_popover_list: Option<bool>,
+    @std.Json(rename: "plainTextPasteShortcutEnabled", default: true, omit_empty: true) pub plain_text_paste_shortcut_enabled: Option<bool>,
+    @std.Json(rename: "mcpHTTPServerEnabled", default: true, omit_empty: true) pub mcp_http_server_enabled: Option<bool>,
+    @std.Json(rename: "mcpHTTPPort", default: true, omit_empty: true) pub mcp_http_port: Option<i64>,
+    @std.Json(rename: "mcpHTTPAllowRemote", default: true, omit_empty: true) pub mcp_http_allow_remote: Option<bool>,
+    @std.Json(rename: "captureText", default: true, omit_empty: true) pub capture_text: Option<bool>,
+    @std.Json(rename: "captureImages", default: true, omit_empty: true) pub capture_images: Option<bool>,
+    @std.Json(rename: "captureFiles", default: true, omit_empty: true) pub capture_files: Option<bool>,
+    @std.Json(rename: "historyLimit", default: true, omit_empty: true) pub history_limit: Option<i64>,
+    @std.Json(rename: "sortOrder", default: true, omit_empty: true) pub sort_order: Option<str>,
+    @std.Json(rename: "autoDeleteInterval", default: true, omit_empty: true) pub auto_delete_interval: Option<str>,
+    @std.Json(rename: "ignoredApps", default: true, omit_empty: true) pub ignored_apps: Option<Vec<str>>,
+    @std.Json(rename: "ignoreRemoteClipboard", default: true, omit_empty: true) pub ignore_remote_clipboard: Option<bool>,
+    @std.Json(rename: "ignorePasswordManagers", default: true, omit_empty: true) pub ignore_password_managers: Option<bool>,
+}
+
+@derive(std.Json, Eq)
+pub struct Color {
+    @std.Json(rename: "hex") pub hex: str,
+    @std.Json(rename: "rgb") pub rgb: str,
+    @std.Json(rename: "hsl") pub hsl: str,
+}
+
+@derive(std.Json, Eq)
+pub struct Pinboard {
+    @std.Json(rename: "index") pub index: i64,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "shortID") pub short_id: str,
+    @std.Json(rename: "name") pub name: str,
+    @std.Json(rename: "colorHex") pub color_hex: str,
+    @std.Json(rename: "sortOrder") pub sort_order: i64,
+    @std.Json(rename: "itemCount") pub item_count: i64,
+}
+
+@derive(std.Json, Eq)
+pub struct Item {
+    @std.Json(rename: "index") pub index: i64,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "shortID") pub short_id: str,
+    @std.Json(rename: "kind") pub kind: str,
+    @std.Json(rename: "contentType") pub content_type: str,
+    @std.Json(rename: "createdAt") pub created_at: str,
+    @std.Json(rename: "customTitle", default: true, omit_empty: true) pub custom_title: Option<str>,
+    @std.Json(rename: "preview") pub preview: str,
+    @std.Json(rename: "textContent", default: true, omit_empty: true) pub text_content: Option<str>,
+    @std.Json(rename: "characterCount") pub character_count: i64,
+    @std.Json(rename: "totalSizeBytes") pub total_size_bytes: i64,
+    @std.Json(rename: "isPinned") pub is_pinned: bool,
+    @std.Json(rename: "pinboards") pub pinboards: Vec<str>,
+    @std.Json(rename: "sourceAppName", default: true, omit_empty: true) pub source_app_name: Option<str>,
+    @std.Json(rename: "sourceAppBundleID", default: true, omit_empty: true) pub source_app_bundle_id: Option<str>,
+    @std.Json(rename: "detectedURL", default: true, omit_empty: true) pub detected_url: Option<str>,
+    @std.Json(rename: "linkTitle", default: true, omit_empty: true) pub link_title: Option<str>,
+    @std.Json(rename: "color", default: true, omit_empty: true) pub color: Option<Color>,
+    @std.Json(rename: "imageWidth", default: true, omit_empty: true) pub image_width: Option<i64>,
+    @std.Json(rename: "imageHeight", default: true, omit_empty: true) pub image_height: Option<i64>,
+    @std.Json(rename: "ocrText", default: true, omit_empty: true) pub ocr_text: Option<str>,
+    @std.Json(rename: "filePaths", default: true, omit_empty: true) pub file_paths: Option<Vec<str>>,
+    @std.Json(rename: "formats", default: true, omit_empty: true) pub formats: Option<Vec<str>>,
+    @std.Json(rename: "sourceAppColorHex", default: true, omit_empty: true) pub source_app_color_hex: Option<str>,
+}
+
+@derive(std.Json, Eq)
+pub struct Status {
+    @std.Json(rename: "backendMode") pub backend_mode: str,
+    @std.Json(rename: "appRunning") pub app_running: bool,
+    @std.Json(rename: "isPaused") pub is_paused: bool,
+    @std.Json(rename: "plainTextMode") pub plain_text_mode: bool,
+    @std.Json(rename: "compactMode") pub compact_mode: bool,
+    @std.Json(rename: "accessibilityTrusted") pub accessibility_trusted: bool,
+    @std.Json(rename: "itemCount") pub item_count: i64,
+    @std.Json(rename: "pinnedCount") pub pinned_count: i64,
+    @std.Json(rename: "pinboardCount") pub pinboard_count: i64,
+    @std.Json(rename: "stackActive") pub stack_active: bool,
+    @std.Json(rename: "stackCount") pub stack_count: i64,
+    @std.Json(rename: "storePath") pub store_path: str,
+    @std.Json(rename: "socketPath") pub socket_path: str,
+    @std.Json(rename: "mcpHTTPEndpoint", default: true, omit_empty: true) pub mcp_http_endpoint: Option<str>,
+}
+
+@derive(std.Json, Eq)
+pub struct Stack {
+    @std.Json(rename: "isActive") pub is_active: bool,
+    @std.Json(rename: "items") pub items: Vec<Item>,
+}
+
+@derive(std.Json, Eq)
+pub struct Request {
+    @std.Json(rename: "command") pub command: str,
+    @std.Json(rename: "query", default: true, omit_empty: true) pub query: Option<str>,
+    @std.Json(rename: "targets", default: true, omit_empty: true) pub targets: Option<Vec<str>>,
+    @std.Json(rename: "text", default: true, omit_empty: true) pub text: Option<str>,
+    @std.Json(rename: "title", default: true, omit_empty: true) pub title: Option<str>,
+    @std.Json(rename: "clearTitle", default: true, omit_empty: true) pub clear_title: Option<bool>,
+    @std.Json(rename: "pinboard", default: true, omit_empty: true) pub pinboard: Option<str>,
+    @std.Json(rename: "createPinboardIfMissing", default: true, omit_empty: true) pub create_pinboard_if_missing: Option<bool>,
+    @std.Json(rename: "color", default: true, omit_empty: true) pub color: Option<str>,
+    @std.Json(rename: "filePaths", default: true, omit_empty: true) pub file_paths: Option<Vec<str>>,
+    @std.Json(rename: "imagePath", default: true, omit_empty: true) pub image_path: Option<str>,
+    @std.Json(rename: "kindFilter", default: true, omit_empty: true) pub kind_filter: Option<str>,
+    @std.Json(rename: "appFilter", default: true, omit_empty: true) pub app_filter: Option<str>,
+    @std.Json(rename: "sinceFilter", default: true, omit_empty: true) pub since_filter: Option<str>,
+    @std.Json(rename: "pinnedOnly", default: true, omit_empty: true) pub pinned_only: Option<bool>,
+    @std.Json(rename: "limit", default: true, omit_empty: true) pub limit: Option<i64>,
+    @std.Json(rename: "plainText", default: true, omit_empty: true) pub plain_text: Option<bool>,
+    @std.Json(rename: "noClipboard", default: true, omit_empty: true) pub no_clipboard: Option<bool>,
+    @std.Json(rename: "includePinned", default: true, omit_empty: true) pub include_pinned: Option<bool>,
+    @std.Json(rename: "targetApp", default: true, omit_empty: true) pub target_app: Option<str>,
+    @std.Json(rename: "includeRawData", default: true, omit_empty: true) pub include_raw_data: Option<bool>,
+    @std.Json(rename: "pasteOnPop", default: true, omit_empty: true) pub paste_on_pop: Option<bool>,
+    @std.Json(rename: "uti", default: true, omit_empty: true) pub uti: Option<str>,
+    @std.Json(rename: "separator", default: true, omit_empty: true) pub separator: Option<str>,
+    @std.Json(rename: "settings", default: true, omit_empty: true) pub settings: Option<Settings>,
+    @std.Json(rename: "position", default: true, omit_empty: true) pub position: Option<i64>,
+}
+
+@derive(std.Json, Eq)
+pub struct Response {
+    @std.Json(rename: "ok") pub ok: bool,
+    @std.Json(rename: "message", default: true, omit_empty: true) pub message: Option<str>,
+    @std.Json(rename: "error", default: true, omit_empty: true) pub error: Option<str>,
+    @std.Json(rename: "status", default: true, omit_empty: true) pub status: Option<Status>,
+    @std.Json(rename: "item", default: true, omit_empty: true) pub item: Option<Item>,
+    @std.Json(rename: "items", default: true, omit_empty: true) pub items: Option<Vec<Item>>,
+    @std.Json(rename: "pinboard", default: true, omit_empty: true) pub pinboard: Option<Pinboard>,
+    @std.Json(rename: "pinboards", default: true, omit_empty: true) pub pinboards: Option<Vec<Pinboard>>,
+    @std.Json(rename: "stack", default: true, omit_empty: true) pub stack: Option<Stack>,
+    @std.Json(rename: "rawImageBase64", default: true, omit_empty: true) pub raw_image_base64: Option<str>,
+    @std.Json(rename: "rawDataBase64", default: true, omit_empty: true) pub raw_data_base64: Option<str>,
+    @std.Json(rename: "rawDataUTI", default: true, omit_empty: true) pub raw_data_uti: Option<str>,
+    @std.Json(rename: "settings", default: true, omit_empty: true) pub settings: Option<Settings>,
+}

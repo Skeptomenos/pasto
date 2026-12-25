@@ -1,0 +1,5 @@
+namespace pasto
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("pasto 0.6.0\n")?
+}

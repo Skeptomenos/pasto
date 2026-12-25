@@ -1,0 +1,11 @@
+namespace pasto.protocol_tests
+
+test "a request decodes with only its command" {
+    let r = std.json.decode<pasto.protocol.Request>("{\"command\":\"list\",\"limit\":5}")?
+    assert r.command == "list" && r.limit == .Some(5) && r.query.is_none()
+}
+
+test "absent optionals are omitted on the wire" {
+    let r = std.json.decode<pasto.protocol.Response>("{\"ok\":true,\"message\":\"hi\"}")?
+    assert std.json.encode<pasto.protocol.Response>(r) == "{\"ok\":true,\"message\":\"hi\"}"
+}

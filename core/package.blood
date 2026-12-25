@@ -1,0 +1,5 @@
+Package {
+    name: "pasto"
+    version: "0.6.0"
+    entry: "pasto.main"
+}
