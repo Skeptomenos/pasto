@@ -1,0 +1,390 @@
+/// The Model Context Protocol server, apart from how its messages travel: one JSON-RPC payload in,
+/// at most one out. `run_stdio` carries them over standard input and output, and the daemon over HTTP.
+namespace pasto.mcp
+
+pub const STDIO_VERSION: str = "2024-11-05"
+pub const HTTP_VERSION: str = "2025-03-26"
+const KNOWN_VERSIONS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+/// The longest message either transport accepts.
+pub const MAX_MESSAGE: u64 = 33_554_432
+
+/// The answer to one payload.
+@derive(Eq)
+pub struct Answer {
+    /// The JSON to send back; `None` when the payload held only notifications.
+    pub json: Option<str>,
+    /// The payload wasn't JSON-RPC at all.
+    pub malformed: bool,
+    /// The protocol version agreed on, when the payload held an `initialize`.
+    pub version: Option<str>,
+}
+
+/// One block of a tool's result: text, or an image as base64.
+@derive(std.Json)
+priv struct Content {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(default: true, omit_empty: true) text: Option<str>,
+    @std.Json(default: true, omit_empty: true) data: Option<str>,
+    @std.Json(rename: "mimeType", default: true, omit_empty: true) mime: Option<str>,
+}
+
+@derive(std.Json)
+priv struct ToolResult {
+    @std.Json(rename: "isError") is_error: bool,
+    content: Vec<Content>,
+}
+
+@derive(std.Json)
+priv struct Resource {
+    uri: str,
+    name: str,
+    description: str,
+    @std.Json(rename: "mimeType") mime: str,
+}
+
+@derive(std.Json)
+priv struct Resources { resources: Vec<Resource> }
+
+@derive(std.Json)
+priv struct ResourceText {
+    uri: str,
+    @std.Json(rename: "mimeType") mime: str,
+    text: str,
+}
+
+@derive(std.Json)
+priv struct Contents { contents: Vec<ResourceText> }
+
+/// Answers one payload: a request, a notification or a batch. `fallback` is the version offered to
+/// a client that asks for one Pasto doesn't know.
+pub fn answer(payload: [u8], fallback: str) -> Answer needs { pasto.server.Backend } {
+    let options = jsonrpc.Options.default().with_max_payload_bytes(MAX_MESSAGE)
+    let incoming = try {
+        jsonrpc.parse_incoming_bytes_with(payload, options)?
+    } catch {
+        jsonrpc.Error { code, message, .. } => {
+            let error = jsonrpc.RpcError.new(code, message.clone())
+            return Answer { json: encoded(jsonrpc.Response.err(.Null, error)), malformed: true, version: .None }
+        },
+    }
+    let version: Option<str> = .None
+    match incoming {
+        .Single { item } => {
+            let reply = answer_item(item, fallback, mut version)
+            Answer { json: if reply is .Some(r) { encoded(r) } else { .None }, malformed: false, version }
+        },
+        .Batch { items } => {
+            let replies: Vec<jsonrpc.Response> = []
+            for item in items {
+                if answer_item(item, fallback, mut version) is .Some(r) { replies.push(r.clone()) }
+            }
+            if replies.is_empty() { return Answer { json: .None, malformed: false, version } }
+            let out = std.bytes.Bytes.new()
+            let sent = try jsonrpc.encode_response_batch_into(replies, mut out)
+            let json: Option<str> = if sent.is_ok() { (try out.to_str()).ok() } else { .None }
+            Answer { json, malformed: false, version }
+        },
+    }
+}
+
+priv fn encoded(reply: jsonrpc.Response) -> Option<str> { (try jsonrpc.encode_response(reply)).ok() }
+
+priv fn answer_item(item: jsonrpc.IncomingItem, fallback: str, mut version: Option<str>) -> Option<jsonrpc.Response>
+    needs { pasto.server.Backend }
+{
+    match item {
+        .Notification(_) => .None,
+        .Invalid { id, error } => .Some(jsonrpc.Response.err(id.clone(), error.clone())),
+        .Request(r) => {
+            if r.method.starts_with("notifications/") { return .None }
+            let params = r.params ?? "{}"
+            let result = try call(r.method, params, fallback, mut version)
+            match result {
+                .Ok(json) => {
+                    let whole = try jsonrpc.Response.ok_raw(r.id.clone(), json.clone())
+                    whole.ok()
+                },
+                .Err(e) => .Some(jsonrpc.Response.err(r.id.clone(), e.clone())),
+            }
+        },
+    }
+}
+
+/// The JSON result of one method.
+priv fn call(method: str, params: str, fallback: str, mut version: Option<str>) -> str
+    needs { pasto.server.Backend } fails { jsonrpc.RpcError }
+{
+    match method {
+        "initialize" => {
+            let asked = text_arg(params, "protocolVersion") ?? ""
+            let agreed = if known_version(asked) { asked } else { fallback.clone() }
+            version = .Some(agreed.clone())
+            initialized(agreed)
+        },
+        "ping" => "{}",
+        "tools/list" => TOOLS.clone(),
+        "tools/call" => {
+            let .Some(name) = text_arg(params, "name") else { fail jsonrpc.RpcError.invalid_params("Missing tool name") }
+            std.json.encode<ToolResult>(call_tool(name, raw_arg(params, "arguments") ?? "{}"))
+        },
+        "resources/list" => std.json.encode<Resources>(Resources { resources: list_resources() }),
+        "resources/read" => {
+            let .Some(uri) = text_arg(params, "uri") else { fail jsonrpc.RpcError.invalid_params("Missing resource uri") }
+            std.json.encode<Contents>(Contents { contents: [read_resource(uri)?] })
+        },
+        _ => fail jsonrpc.RpcError.new(jsonrpc.ERR_METHOD_NOT_FOUND, "Method not found: $method"),
+    }
+}
+
+priv fn known_version(asked: str) -> bool {
+    for v in KNOWN_VERSIONS { if v == asked { return true } }
+    false
+}
+
+priv fn initialized(version: str) -> str {
+    let release = pasto.cli.VERSION.replace("pasto ", "")
+    "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"resources\":{\"subscribe\":false,\"listChanged\":false}},\"serverInfo\":{\"name\":\"pasto-mcp\",\"version\":\"$release\"}}"
+}
+
+/// The raw JSON of `key` in the object `json`.
+priv fn raw_arg(json: str, key: str) -> Option<str> {
+    let found = try {
+        let at = std.json.Cursor.new(json).opt_field(key)?
+        if at is .Some(c) { std.bytes.to_str(c.raw()?) ?? "" } else { "" }
+    } catch { std.json.Bad { .. } => "" }
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+/// `key` as text. Whole numbers count too, because models often send item numbers unquoted.
+priv fn text_arg(json: str, key: str) -> Option<str> {
+    let .Some(raw) = raw_arg(json, key) else { return .None }
+    let text = try std.json.decode<str>(raw)
+    if text is .Ok(t) { return .Some(t.clone()) }
+    if int_of(raw) is .Some(n) { .Some("$n") } else { .None }
+}
+
+priv fn int_of(raw: str) -> Option<i64> { (try std.json.decode<i64>(raw)).ok() }
+
+priv fn int_arg(json: str, key: str) -> Option<i64> {
+    if raw_arg(json, key) is .Some(raw) { int_of(raw) } else { .None }
+}
+
+priv fn bool_arg(json: str, key: str) -> Option<bool> {
+    if raw_arg(json, key) is .Some(raw) { (try std.json.decode<bool>(raw)).ok() } else { .None }
+}
+
+priv fn list_arg(json: str, key: str) -> Vec<str> {
+    if raw_arg(json, key) is .Some(raw) { std.json.decode<Vec<str>>(raw) ?? [] } else { [] }
+}
+
+priv fn text_block(text: str) -> Content { Content { kind: "text", text: .Some(text.clone()), data: .None, mime: .None } }
+
+priv fn tool_error(message: str) -> ToolResult { ToolResult { is_error: true, content: [text_block(message)] } }
+
+/// Runs `request` and answers with its response as JSON text.
+priv fn run_tool(request: pasto.protocol.Request) -> ToolResult needs { pasto.server.Backend } {
+    let response = pasto.server.Backend.run(request)
+    ToolResult { is_error: !response.ok, content: [text_block(pasto.cli.clean_json(response))] }
+}
+
+/// A request for `command` on `targets`.
+priv fn on(command: str, target: str) -> pasto.protocol.Request {
+    pasto.protocol.Request { targets: .Some([target.clone()]), ..pasto.cli.request(command) }
+}
+
+priv fn call_tool(name: str, args: str) -> ToolResult needs { pasto.server.Backend } {
+    match name {
+        "clipboard_status" => run_tool(pasto.cli.request("status")),
+        "clipboard_list" => run_tool(filtered("list", args, 20)),
+        "clipboard_search" => {
+            let query = text_arg(args, "query") ?? ""
+            if query.is_empty() { return tool_error("Missing required parameter 'query'") }
+            run_tool(pasto.protocol.Request { query: .Some(query), pinned_only: .None, ..filtered("search", args, 25) })
+        },
+        "clipboard_get" => get_tool(text_arg(args, "target") ?? "1"),
+        "clipboard_add" => add_tool(args),
+        "clipboard_copy" => {
+            let .Some(target) = text_arg(args, "target") else { return tool_error("Missing 'target'") }
+            run_tool(pasto.protocol.Request { plain_text: bool_arg(args, "plainText"), ..on("copy", target) })
+        },
+        "pinboard_manage" => pinboard_tool(args),
+        "paste_stack" => stack_tool(args),
+        _ => tool_error("Unknown tool '$name'"),
+    }
+}
+
+/// A list or search request with the filters in `args`.
+priv fn filtered(command: str, args: str, limit: i64) -> pasto.protocol.Request {
+    let r = pasto.cli.request(command)
+    r.pinboard = text_arg(args, "pinboard")
+    r.kind_filter = text_arg(args, "kind")
+    r.app_filter = text_arg(args, "app")
+    r.since_filter = text_arg(args, "since")
+    r.pinned_only = bool_arg(args, "pinnedOnly")
+    r.limit = .Some(int_arg(args, "limit") ?? limit)
+    r
+}
+
+/// An item's content; an image comes back as an image block with its details after it.
+priv fn get_tool(target: str) -> ToolResult needs { pasto.server.Backend } {
+    let response = pasto.server.Backend.run(pasto.protocol.Request { include_raw_data: .Some(true), ..on("get", target) })
+    let .Some(item) = response.item.clone() else { return tool_error(response.error ?? "Item not found") }
+    if !response.ok { return tool_error(response.error ?? "Item not found") }
+    let details = text_block(pasto.cli.clean_json(response))
+    if item.content_type == "image" && response.raw_image_base64 is .Some(data) {
+        let picture = Content { kind: "image", text: .None, data: .Some(data.clone()), mime: .Some(image_mime(data)) }
+        return ToolResult { is_error: false, content: [picture, details] }
+    }
+    ToolResult { is_error: false, content: [details] }
+}
+
+/// The type of a base64 image, from its first bytes; PNG unless it's clearly something else.
+pub fn image_mime(base64: str) -> str {
+    if base64.starts_with("/9j/") { return "image/jpeg" }
+    if base64.starts_with("R0lG") { return "image/gif" }
+    if base64.starts_with("UklG") { return "image/webp" }
+    "image/png"
+}
+
+priv fn add_tool(args: str) -> ToolResult needs { pasto.server.Backend } {
+    let r = pasto.cli.request("addText")
+    r.title = text_arg(args, "title")
+    r.pinboard = text_arg(args, "pinboard")
+    r.create_pinboard_if_missing = .Some(bool_arg(args, "createPinboard") ?? true)
+    r.no_clipboard = .Some(bool_arg(args, "noClipboard") ?? false)
+    let image = text_arg(args, "imagePath") ?? ""
+    let files = list_arg(args, "filePaths")
+    let text = text_arg(args, "text") ?? ""
+    if !image.is_empty() {
+        r.command = "addImage"
+        r.image_path = .Some(image)
+    } else if !files.is_empty() {
+        r.command = "addFiles"
+        r.file_paths = .Some(files)
+    } else if !text.is_empty() {
+        r.text = .Some(text)
+    } else {
+        return tool_error("Provide 'text', 'imagePath', or 'filePaths'")
+    }
+    run_tool(r)
+}
+
+priv fn pinboard_tool(args: str) -> ToolResult needs { pasto.server.Backend } {
+    let .Some(action) = text_arg(args, "action") else { return tool_error("Missing 'action'") }
+    let title = text_arg(args, "title")
+    let board = text_arg(args, "pinboard")
+    let color = text_arg(args, "color")
+    if action == "list" { return run_tool(pasto.cli.request("pinboardsList")) }
+    if action == "create" {
+        let name = if title.is_some() { title } else { board }
+        return run_tool(pasto.protocol.Request { title: name, color, ..pasto.cli.request("pinboardCreate") })
+    }
+    if action != "pin" && action != "unpin" && action != "rename_item" { return tool_error("Unsupported pinboard_manage action '$action'") }
+    let .Some(target) = text_arg(args, "target") else { return tool_error("Missing 'target'") }
+    match action {
+        "pin" => run_tool(pasto.protocol.Request {
+            pinboard: board,
+            create_pinboard_if_missing: .Some(true),
+            color,
+            ..on("pin", target)
+        }),
+        "unpin" => run_tool(pasto.protocol.Request { pinboard: board, ..on("unpin", target) }),
+        _ => {
+            let clear = (title ?? "").is_empty()
+            run_tool(pasto.protocol.Request { title, clear_title: .Some(clear), ..on("rename", target) })
+        },
+    }
+}
+
+priv fn stack_tool(args: str) -> ToolResult needs { pasto.server.Backend } {
+    let .Some(action) = text_arg(args, "action") else { return tool_error("Missing 'action'") }
+    match action {
+        "status" => run_tool(pasto.cli.request("stackStatus")),
+        "push" => {
+            let targets = list_arg(args, "targets")
+            run_tool(pasto.protocol.Request {
+                targets: .Some(if targets.is_empty() { ["1"] } else { targets }),
+                ..pasto.cli.request("stackPush")
+            })
+        },
+        "pop" => run_tool(pasto.cli.request("stackPop")),
+        "clear" => run_tool(pasto.cli.request("stackClear")),
+        "reverse" => run_tool(pasto.cli.request("stackReverse")),
+        _ => tool_error("Unsupported paste_stack action '$action'"),
+    }
+}
+
+priv fn resource(uri: str, name: str, description: str) -> Resource {
+    Resource { uri: uri.clone(), name: name.clone(), description: description.clone(), mime: "application/json" }
+}
+
+priv fn list_resources() -> Vec<Resource> needs { pasto.server.Backend } {
+    let out: Vec<Resource> = [
+        resource("pasto://clipboard/latest", "Latest Clipboard Item", "Most recently copied or used item in Pasto"),
+        resource("pasto://clipboard/recent", "Recent Clipboard History", "Recent 20 clipboard items with metadata"),
+        resource("pasto://pinboards", "All Pinboards", "Configured Pasto Pinboards and item counts"),
+    ]
+    let boards = pasto.server.Backend.run(pasto.cli.request("pinboardsList")).pinboards ?? []
+    for b in boards {
+        let uri = "pasto://pinboard/"
+        std.enc.push_percent(mut uri, b.name, .Component)
+        out.push(resource(uri, "Pinboard: ${b.name}", "${b.item_count} pinned item(s) (${b.color_hex})"))
+    }
+    out
+}
+
+priv fn read_resource(uri: str) -> ResourceText needs { pasto.server.Backend } fails { jsonrpc.RpcError } {
+    let board_prefix = "pasto://pinboard/"
+    let request = if uri == "pasto://clipboard/latest" {
+        pasto.protocol.Request { include_raw_data: .Some(false), ..on("get", "1") }
+    } else if uri == "pasto://clipboard/recent" {
+        pasto.protocol.Request { limit: .Some(20), ..pasto.cli.request("list") }
+    } else if uri == "pasto://pinboards" {
+        pasto.cli.request("pinboardsList")
+    } else if uri.starts_with(board_prefix) {
+        let name = ""
+        let coded = uri[board_prefix.len()..].clone()
+        if (try std.enc.push_percent_decode(mut name, coded)).is_err() { name = coded }
+        pasto.protocol.Request { pinboard: .Some(name), limit: .Some(100), ..pasto.cli.request("list") }
+    } else {
+        fail jsonrpc.RpcError.invalid_params("Unknown resource URI: $uri")
+    }
+    let text = pasto.cli.clean_json(pasto.server.Backend.run(request))
+    ResourceText { uri: uri.clone(), mime: "application/json", text }
+}
+
+/// Serves one message per line on standard input until it ends.
+pub fn run_stdio() needs { pasto.server.Backend, std.sys.Stdio } fails { std.sys.IoError } {
+    let inbox = std.bytes.Bytes.new()
+    loop {
+        let from = inbox.len()
+        let got = std.sys.Stdio.read_in(mut inbox)?
+        answer_lines(mut inbox, from, got == 0)?
+        if got == 0 { break }
+        if inbox.len() > MAX_MESSAGE { fail std.sys.io(.Invalid, "<stdin>") }
+    }
+}
+
+/// Answers every whole line in `inbox` and keeps the rest; `last` also answers an unfinished line.
+/// `from` is where the new bytes start.
+priv fn answer_lines(mut inbox: std.bytes.Bytes, from: u64, last: bool)
+    needs { pasto.server.Backend, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let start: u64 = 0
+    let at = from
+    let end = inbox.len()
+    loop {
+        let stop = std.bytes.find_byte(inbox, at, end, '\n')
+        if stop == end && (!last || start == end) { break }
+        answer_line(inbox.view_of()[start..stop])?
+        start = if stop == end { end } else { stop + 1 }
+        at = start
+    }
+    inbox.consume(start)
+}
+
+priv fn answer_line(line: [u8]) needs { pasto.server.Backend, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = (std.bytes.to_str(line) ?? "?").trim()
+    if text.is_empty() { return }
+    if answer(text, STDIO_VERSION).json is .Some(json) { std.sys.Stdio.write_out("$json\n")? }
+}

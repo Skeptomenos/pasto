@@ -1,0 +1,31 @@
+/// What the socket server, the MCP server and the CLI send their requests to.
+namespace pasto.server
+
+pub service Backend {
+    /// Runs one request to completion. A failure is a response whose `ok` is false.
+    fn run(request: pasto.protocol.Request) -> pasto.protocol.Response;
+}
+
+/// A response saying only that something worked.
+pub fn success(message: str) -> pasto.protocol.Response {
+    pasto.protocol.Response {
+        ok: true,
+        message: .Some(message.clone()),
+        error: .None,
+        status: .None,
+        item: .None,
+        items: .None,
+        pinboard: .None,
+        pinboards: .None,
+        stack: .None,
+        raw_image_base64: .None,
+        raw_data_base64: .None,
+        raw_data_uti: .None,
+        settings: .None,
+    }
+}
+
+/// A response saying what went wrong.
+pub fn failure(error: str) -> pasto.protocol.Response {
+    pasto.protocol.Response { ok: false, message: .None, error: .Some(error.clone()), ..success("") }
+}

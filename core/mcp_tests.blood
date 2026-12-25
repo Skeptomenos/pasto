@@ -1,0 +1,120 @@
+namespace pasto.mcp_tests
+
+priv fn say(payload: str) -> str needs { pasto.server.Backend } {
+    pasto.mcp.answer(payload, pasto.mcp.STDIO_VERSION).json ?? "(nothing)"
+}
+
+/// The reply to calling `tool` with JSON `args`.
+priv fn tool(name: str, args: str) -> str needs { pasto.server.Backend } {
+    say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}")
+}
+
+/// The request the backend saw last.
+priv fn last_request() -> pasto.protocol.Request needs { pasto.server.BackendLog } {
+    let all = pasto.server.BackendLog.requests()
+    all[all.len() - 1].clone()
+}
+
+test "initialize agrees on a version Pasto knows and falls back otherwise" {
+    provide { pasto.server.Backend.Memory } {
+        let known = pasto.mcp.answer("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", "x")
+        assert known.version == .Some("2025-06-18")
+        assert (known.json ?? "").contains("\"pasto-mcp\"")
+        let unknown = pasto.mcp.answer("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999\"}}", "2025-03-26")
+        assert unknown.version == .Some("2025-03-26")
+    }
+}
+
+test "notifications get no answer" {
+    provide { pasto.server.Backend.Memory } {
+        assert say("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == "(nothing)"
+        assert say("[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]") == "(nothing)"
+    }
+}
+
+test "the tool list is valid JSON with all eight tools" {
+    provide { pasto.server.Backend.Memory } {
+        let reply = say("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+        let tools = std.json.Cursor.new(reply).field("result")?.field("tools")?
+        let names: Vec<str> = []
+        while tools.next_elem()? is .Some(t) { names.push(t.field("name")?.as_str()?) }
+        assert names == ["clipboard_status", "clipboard_list", "clipboard_search", "clipboard_get", "clipboard_add", "clipboard_copy", "pinboard_manage", "paste_stack"]
+    }
+}
+
+test "adding and getting text" {
+    provide { pasto.server.Backend.Memory } {
+        let added = tool("clipboard_add", "{\"text\":\"SELECT 1;\",\"title\":\"Q\",\"pinboard\":\"SQL\",\"noClipboard\":true}")
+        assert added.contains("\"isError\":false")
+        let r = last_request()
+        assert r.command == "addText" && r.title == .Some("Q") && r.pinboard == .Some("SQL")
+        assert r.create_pinboard_if_missing == .Some(true) && r.no_clipboard == .Some(true)
+        assert tool("clipboard_get", "{}").contains("SELECT 1;")
+        assert tool("clipboard_get", "{\"target\":9}").contains("\"isError\":true")
+        assert last_request().targets == .Some(["9"])
+    }
+}
+
+test "list and search pass their filters on" {
+    provide { pasto.server.Backend.Memory } {
+        let _ = tool("clipboard_list", "{\"kind\":\"code\",\"pinnedOnly\":true}")
+        let list = last_request()
+        assert list.kind_filter == .Some("code") && list.pinned_only == .Some(true) && list.limit == .Some(20)
+        let _ = tool("clipboard_search", "{\"query\":\"x\",\"app\":\"Ghostty\",\"limit\":3}")
+        let search = last_request()
+        assert search.query == .Some("x") && search.app_filter == .Some("Ghostty") && search.limit == .Some(3)
+        assert tool("clipboard_search", "{}").contains("Missing required parameter 'query'")
+    }
+}
+
+test "pinboard and stack actions" {
+    provide { pasto.server.Backend.Memory } {
+        let _ = tool("pinboard_manage", "{\"action\":\"rename_item\",\"target\":\"1\"}")
+        assert last_request().command == "rename" && last_request().clear_title == .Some(true)
+        let _ = tool("pinboard_manage", "{\"action\":\"create\",\"pinboard\":\"Work\",\"color\":\"red\"}")
+        assert last_request().title == .Some("Work") && last_request().color == .Some("red")
+        assert tool("pinboard_manage", "{\"action\":\"pin\"}").contains("Missing 'target'")
+        assert tool("pinboard_manage", "{\"action\":\"zap\"}").contains("Unsupported pinboard_manage action 'zap'")
+        let _ = tool("paste_stack", "{\"action\":\"push\",\"targets\":[\"2\",\"3\"]}")
+        assert last_request().targets == .Some(["2", "3"])
+        assert tool("zap", "{}").contains("Unknown tool 'zap'")
+    }
+}
+
+test "resources list pinboards and read them back by name" {
+    provide { pasto.server.Backend.Memory } {
+        assert say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\"}").contains("pasto://pinboard/My%20Work")
+        let _ = say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"pasto://pinboard/My%20Work\"}}")
+        assert last_request().pinboard == .Some("My Work") && last_request().limit == .Some(100)
+        assert say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"x\"}}").contains("Unknown resource URI: x")
+    }
+}
+
+test "errors carry JSON-RPC codes" {
+    provide { pasto.server.Backend.Memory } {
+        assert say("nope").contains("-32700")
+        assert pasto.mcp.answer("nope", "x").malformed
+        assert say("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"zap\"}").contains("-32601")
+        assert say("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\"}").contains("Missing tool name")
+    }
+}
+
+test "a batch answers its requests and not its notifications" {
+    provide { pasto.server.Backend.Memory } {
+        let reply = say("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}]")
+        assert reply == "[{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":1},{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":2}]"
+    }
+}
+
+test "stdio answers one line per request, including a last line without a newline" {
+    provide { pasto.server.Backend.Memory, std.sys.Stdio.Capture } {
+        std.sys.Stdio.CaptureControl.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+        pasto.mcp.run_stdio()?
+        assert std.sys.Stdio.CaptureControl.stdout_text()?.lines().len() == 2
+    }
+}
+
+test "image types come from the first bytes" {
+    assert pasto.mcp.image_mime("iVBORw0KGgo") == "image/png"
+    assert pasto.mcp.image_mime("/9j/4AAQ") == "image/jpeg"
+}

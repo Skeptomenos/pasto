@@ -1,0 +1,250 @@
+/// MCP over Streamable HTTP, apart from the sockets: the bytes of one request in, the bytes of one
+/// reply out. Every reply closes its connection, as in `PastoMCPHTTPServer.swift`.
+namespace pasto.mcp
+
+/// Where the HTTP server listens.
+@derive(Eq)
+pub struct Endpoint { pub host: str, pub port: u16 }
+
+/// The address clients use; an all-interfaces server is reached locally on loopback.
+pub fn Endpoint.url(e: Endpoint) -> str { "http://${if e.host == "0.0.0.0" { "127.0.0.1" } else { e.host.clone() }}:${e.port}/mcp" }
+
+/// What the bytes received so far add up to.
+pub enum HttpStep {
+    /// Read more. `go_ahead` says the client waits for `100 Continue` before sending its body.
+    More { go_ahead: bool }
+    Reply { bytes: std.bytes.Bytes }
+}
+
+/// Answers the request at the start of `rx` once it's whole.
+pub fn http_step(rx: [u8], endpoint: Endpoint) -> HttpStep needs { pasto.server.Backend, std.sys.Random } {
+    let scan: u64 = 0
+    match http.next_head(rx, mut scan) {
+        .More => .More { go_ahead: false },
+        .Refused { status, .. } => plain(status, "Bad Request"),
+        .Whole { head, end } => {
+            if head.content_length > MAX_MESSAGE { return plain(413, "Request too large") }
+            // Refuse a page from another site before reading what it sends.
+            if refusal(rx, head, endpoint) is .Some(why) { return .Reply(json_reply(403, "{\"error\":\"$why\"}")) }
+            if head.chunked {
+                match dechunk(rx, end) {
+                    .More => .More { go_ahead: head.expect_continue && rx.len == end },
+                    .Bad => plain(400, "Bad chunked body"),
+                    .TooBig => plain(413, "Request too large"),
+                    .Whole(body) => .Reply(route(rx, head, body, endpoint)),
+                }
+            } else if rx.len - end < head.content_length {
+                .More { go_ahead: head.expect_continue && rx.len == end }
+            } else {
+                .Reply(route(rx, head, rx[end..end + head.content_length], endpoint))
+            }
+        },
+    }
+}
+
+/// The value of header `name`, trimmed, when it's there.
+priv fn header_text(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
+    let span = try { http.header(rx, head, name)? } catch { NotFound {} => return .None }
+    let from = span.off.to_u64()
+    .Some(http.text(rx, from, from + span.len.to_u64()) ?? "\u{fffd}")
+}
+
+/// Why this request may not come in, or `None` when it may. A browser names the page a request came
+/// from in `Origin`, and only local pages are allowed. `Host` stops a page whose own domain was
+/// pointed at this machine; it's only checked on loopback, because a server the user opened to the
+/// network is reached by names Pasto can't know.
+priv fn refusal(rx: [u8], head: http.RequestHead, endpoint: Endpoint) -> Option<str> {
+    if header_text(rx, head, "origin") is .Some(origin) && !origin_allowed(origin) { return .Some("Forbidden Origin") }
+    if !is_loopback(endpoint.host) { return .None }
+    if header_text(rx, head, "host") is .Some(host) && !host_allowed(host) { return .Some("Forbidden Host") }
+    .None
+}
+
+pub fn is_loopback(host: str) -> bool { host == "localhost" || host.starts_with("127.") || host == "::1" }
+
+/// Whether `origin` is a page served from this machine.
+pub fn origin_allowed(origin: str) -> bool {
+    let text = origin.trim().lower()
+    let scheme_end = text.find("://") ?? 0
+    if scheme_end == 0 { return false }
+    local_name(authority_host(text[scheme_end + 3..].clone()))
+}
+
+/// Whether `host` names this machine, or a Tailscale name, which `tailscale serve` passes through
+/// and which only Tailscale can point somewhere.
+pub fn host_allowed(host: str) -> bool {
+    let name = authority_host(host.trim().lower())
+    local_name(name) || name.ends_with(".ts.net")
+}
+
+priv fn local_name(name: str) -> bool { name == "localhost" || name == "127.0.0.1" || name == "[::1]" }
+
+/// `host[:port]` without its port, or "" when it holds anything else, such as a path or a login.
+priv fn authority_host(authority: str) -> str {
+    for c in authority.chars() { if c == '/' || c == '@' || c == '\\' || c <= ' ' { return "" } }
+    if authority.starts_with("[") {
+        let close = authority.find("]") ?? 0
+        let after = authority[close + 1..].clone()
+        return if close > 0 && port_suffix(after) { authority[..close + 1].clone() } else { "" }
+    }
+    let colon = authority.find(":") ?? authority.len()
+    if port_suffix(authority[colon..].clone()) { authority[..colon].clone() } else { "" }
+}
+
+/// Whether `text` is empty or a colon and digits.
+priv fn port_suffix(text: str) -> bool {
+    if text.is_empty() { return true }
+    if !text.starts_with(":") { return false }
+    for c in text[1..].clone().chars() { if c < '0' || c > '9' { return false } }
+    true
+}
+
+priv enum Chunks {
+    More
+    Bad
+    TooBig
+    Whole { body: std.bytes.Bytes }
+}
+
+/// Joins the chunked body that starts at `from`.
+priv fn dechunk(rx: [u8], from: u64) -> Chunks {
+    let body = std.bytes.Bytes.new()
+    let at = from
+    loop {
+        let line_end = std.bytes.find_byte(rx, at, rx.len, '\n')
+        if line_end == rx.len { return if rx.len - at > 1024 { .Bad } else { .More } }
+        let line = (std.bytes.to_str(rx[at..line_end]) ?? "").trim()
+        let size = hex(line.split(";")[0].trim())
+        at = line_end + 1
+        if size < 0 { return .Bad }
+        let n = size.to_u64()
+        if n == 0 { return trailers(rx, at, move body) }
+        if body.len() + n > MAX_MESSAGE { return .TooBig }
+        if rx.len - at < n + 2 { return .More }
+        body.push_bytes(rx[at..at + n])
+        at += n
+        if rx[at] != '\r' || rx[at + 1] != '\n' { return .Bad }
+        at += 2
+    }
+}
+
+/// Ends a chunked body once the blank line after its trailers has arrived.
+priv fn trailers(rx: [u8], from: u64, move body: std.bytes.Bytes) -> Chunks {
+    let at = from
+    loop {
+        let line_end = std.bytes.find_byte(rx, at, rx.len, '\n')
+        if line_end == rx.len { return if rx.len - from > http.MAX_HEAD { .Bad } else { .More } }
+        if line_end == at || (line_end == at + 1 && rx[at] == '\r') { return .Whole(move body) }
+        at = line_end + 1
+    }
+}
+
+/// A chunk size of up to seven hex digits, or -1.
+priv fn hex(text: str) -> i64 {
+    if text.is_empty() || text.len() > 7 { return -1 }
+    let n: i64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let digit: i64 = if c >= '0' && c <= '9' {
+            (c - '0').to_i64()
+        } else if c >= 'a' && c <= 'f' {
+            (c - 'a').to_i64() + 10
+        } else if c >= 'A' && c <= 'F' {
+            (c - 'A').to_i64() + 10
+        } else {
+            return -1
+        }
+        n = n * 16 + digit
+    }
+    n
+}
+
+priv fn route(rx: [u8], head: http.RequestHead, body: [u8], endpoint: Endpoint) -> std.bytes.Bytes
+    needs { pasto.server.Backend, std.sys.Random }
+{
+    let from = head.target.off.to_u64()
+    let path = http.text(rx, from, from + head.path_len.to_u64()) ?? ""
+    if path == "/health" && head.method == .Get {
+        let release = pasto.cli.VERSION.replace("pasto ", "")
+        return json_reply(200, "{\"ok\":true,\"service\":\"pasto-mcp\",\"transport\":\"streamable-http\",\"version\":\"$release\",\"endpoint\":\"${endpoint.url()}\"}")
+    }
+    if path != "/mcp" && path != "/mcp/" && path != "/" { return json_reply(404, "{\"error\":\"Not Found. Use POST /mcp\"}") }
+    match head.method {
+        .Post => post(rx, head, body),
+        .Options => reply(204, [("Allow", "POST, GET, DELETE, OPTIONS")], ""),
+        .Delete => reply(200, [], ""),
+        .Get => reply(
+            405,
+            [("Allow", "POST, DELETE, OPTIONS"), ("Content-Type", "application/json")],
+            "{\"error\":\"Method Not Allowed: Pasto uses stateless POST /mcp responses\"}",
+        ),
+        _ => reply(405, [("Allow", "POST, DELETE, OPTIONS")], ""),
+    }
+}
+
+priv fn post(rx: [u8], head: http.RequestHead, body: [u8]) -> std.bytes.Bytes needs { pasto.server.Backend, std.sys.Random } {
+    let answer = answer(body, HTTP_VERSION)
+    let headers: Vec<(str, str)> = []
+    if session_id(rx, head, answer.version.is_some()) is .Some(id) { headers.push(("Mcp-Session-Id", id)) }
+    let asked = echoed(rx, head, "mcp-protocol-version") ?? HTTP_VERSION
+    headers.push(("MCP-Protocol-Version", answer.version ?? asked))
+    let .Some(json) = answer.json else { return reply(202, headers, "") }
+    let status: u16 = if answer.malformed { 400 } else { 200 }
+    let accept = (header_text(rx, head, "accept") ?? "").lower()
+    if accept.contains("text/event-stream") && !accept.contains("application/json") && !accept.contains("*/*") {
+        headers.push(("Content-Type", "text/event-stream"))
+        headers.push(("Cache-Control", "no-cache"))
+        return reply(status, headers, "event: message\ndata: $json\n\n")
+    }
+    headers.push(("Content-Type", "application/json"))
+    reply(status, headers, json)
+}
+
+/// The client's session, or a new one when it's just starting. Pasto keeps no session state.
+priv fn session_id(rx: [u8], head: http.RequestHead, starting: bool) -> Option<str> needs { std.sys.Random } {
+    if echoed(rx, head, "mcp-session-id") is .Some(id) { return .Some(id) }
+    if !starting { return .None }
+    let made = try std.Uuid.v4()
+    if made is .Ok(id) { .Some(id.text()) } else { .None }
+}
+
+/// A short header of visible characters that is safe to send back.
+priv fn echoed(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
+    let .Some(text) = header_text(rx, head, name) else { return .None }
+    if text.is_empty() || text.len() > 256 { return .None }
+    for c in text.chars() { if c <= ' ' || c > '~' { return .None } }
+    .Some(text)
+}
+
+priv fn json_reply(status: u16, body: str) -> std.bytes.Bytes { reply(status, [("Content-Type", "application/json")], body) }
+
+/// A refusal by the HTTP layer itself.
+priv fn plain(status: u16, message: str) -> HttpStep { .Reply(json_reply(status, "{\"error\":\"$message\"}")) }
+
+priv fn reply(status: u16, headers: Vec<(str, str)>, body: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 256)
+    out.push_str("HTTP/1.1 $status ${phrase(status)}\r\n")
+    for (name, value) in headers { out.push_str("$name: $value\r\n") }
+    if status != 204 { out.push_str("Content-Length: ${body.len()}\r\n") }
+    out.push_str("Connection: close\r\n\r\n")
+    out.push_str(body)
+    out
+}
+
+priv fn phrase(status: u16) -> str {
+    match status {
+        200 => "OK",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Content Too Large",
+        431 => "Request Header Fields Too Large",
+        501 => "Not Implemented",
+        505 => "HTTP Version Not Supported",
+        _ => "Error",
+    }
+}

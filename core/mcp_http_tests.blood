@@ -1,0 +1,100 @@
+namespace pasto.mcp_http_tests
+
+const PING: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
+
+/// The reply to a raw request, or "(more)" while it's incomplete.
+priv fn send_to(host: str, raw: str) -> str {
+    provide { pasto.server.Backend.Memory, std.sys.Random.Fixed } {
+        match pasto.mcp.http_step(raw, pasto.mcp.Endpoint { host: host.clone(), port: 19845 }) {
+            .More { go_ahead } => if go_ahead { "(go ahead)" } else { "(more)" },
+            .Reply { bytes } => bytes.to_str() ?? "(not text)",
+        }
+    }
+}
+
+priv fn send(raw: str) -> str { send_to("127.0.0.1", raw) }
+
+priv fn post(headers: str, body: str) -> str {
+    "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:19845\r\n${headers}Content-Length: ${body.len()}\r\n\r\n$body"
+}
+
+test "a ping over HTTP" {
+    let reply = send(post("Content-Type: application/json\r\n", PING))
+    assert reply.starts_with("HTTP/1.1 200 OK\r\n")
+    assert reply.contains("MCP-Protocol-Version: 2025-03-26\r\n") && reply.contains("Connection: close\r\n")
+    assert reply.ends_with("\r\n\r\n{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":1}")
+}
+
+test "initialize starts a session, and a session is kept" {
+    let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"
+    let reply = send(post("", init))
+    assert reply.contains("Mcp-Session-Id: ") && reply.contains("MCP-Protocol-Version: 2025-06-18\r\n")
+    assert send(post("Mcp-Session-Id: abc\r\n", PING)).contains("Mcp-Session-Id: abc\r\n")
+    assert !send(post("", PING)).contains("Mcp-Session-Id")
+}
+
+test "notifications are accepted without a body" {
+    let reply = send(post("", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))
+    assert reply.starts_with("HTTP/1.1 202 Accepted\r\n") && reply.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+test "a client that only takes events gets one" {
+    let reply = send(post("Accept: text/event-stream\r\n", PING))
+    assert reply.contains("Content-Type: text/event-stream\r\n") && reply.contains("\r\n\r\nevent: message\ndata: {")
+    assert send(post("Accept: application/json, text/event-stream\r\n", PING)).contains("Content-Type: application/json\r\n")
+}
+
+test "health, wrong paths and wrong methods" {
+    assert send("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").contains("\"transport\":\"streamable-http\"")
+    assert send("GET /mcp HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 405 ")
+    assert send("GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 404 ")
+    assert send("DELETE /mcp HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 200 ")
+    assert send("OPTIONS /mcp?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 204 ")
+}
+
+test "a page from another site is refused" {
+    for origin in ["https://attacker.example.com", "null", "http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "localhost"] {
+        assert send(post("Origin: $origin\r\n", PING)).starts_with("HTTP/1.1 403 ")
+    }
+    for origin in ["http://localhost:3000", "http://127.0.0.1", "http://[::1]:8080"] {
+        assert send(post("Origin: $origin\r\n", PING)).starts_with("HTTP/1.1 200 ")
+    }
+}
+
+test "a domain pointed at this machine is refused on loopback only" {
+    let raw = "GET /health HTTP/1.1\r\nHost: evil.example:19845\r\n\r\n"
+    assert send(raw).starts_with("HTTP/1.1 403 ") && send(raw).contains("Forbidden Host")
+    assert send_to("0.0.0.0", raw).starts_with("HTTP/1.1 200 ")
+    assert send("GET /health HTTP/1.1\r\nHost: desk.tail1234.ts.net\r\n\r\n").starts_with("HTTP/1.1 200 ")
+}
+
+test "a refused page is refused before its body arrives" {
+    assert send("POST /mcp HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.com\r\nContent-Length: 100\r\n\r\n").starts_with("HTTP/1.1 403 ")
+}
+
+test "requests arrive in pieces" {
+    let whole = post("", PING)
+    assert send(whole[..20].clone()) == "(more)"
+    assert send(whole[..whole.len() - 1].clone()) == "(more)"
+    assert send("POST /mcp HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n") == "(go ahead)"
+}
+
+test "chunked bodies" {
+    let head = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+    let first = PING[..10].clone()
+    let rest = PING[10..].clone()
+    let size: Vec<str> = ["1e", "1E;ext=1"]
+    assert rest.len() == 30
+    for s in size {
+        assert send("${head}a\r\n$first\r\n$s\r\n$rest\r\n0\r\n\r\n").starts_with("HTTP/1.1 200 ")
+    }
+    assert send("${head}a\r\n$first\r\n1e\r\n$rest\r\n0\r\n") == "(more)"
+    assert send("${head}zz\r\n").starts_with("HTTP/1.1 400 ")
+    assert send("${head}fffffff\r\n").starts_with("HTTP/1.1 413 ")
+}
+
+test "bad and oversized requests" {
+    assert send(post("", "nope")).starts_with("HTTP/1.1 400 ")
+    assert send("POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n").starts_with("HTTP/1.1 413 ")
+    assert send("rubbish\r\n\r\n").starts_with("HTTP/1.1 4")
+}

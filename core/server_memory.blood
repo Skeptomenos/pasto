@@ -1,0 +1,84 @@
+/// A stand-in store for tests of the server, MCP and CLI: text items and pinboard names, in memory.
+namespace pasto.server
+
+/// Inspects `Backend.Memory`.
+pub service BackendLog {
+    /// Every request so far, oldest first.
+    fn requests() -> Vec<pasto.protocol.Request>;
+}
+
+priv struct MemoryStore {
+    texts: Vec<str>,
+    requests: Vec<pasto.protocol.Request>,
+}
+
+pub layer Backend.Memory: Backend, BackendLog {
+    let store: Shared<Mutex<MemoryStore>> = Shared.new_mutex<MemoryStore>(MemoryStore { texts: [], requests: [] })
+
+    fn run(request: pasto.protocol.Request) -> pasto.protocol.Response { store.with_mutex { mut s => memory_run(mut s, request) } }
+    fn requests() -> Vec<pasto.protocol.Request> { store.with_mutex { mut s => s.requests.clone() } }
+}
+
+priv fn memory_run(mut s: MemoryStore, request: pasto.protocol.Request) -> pasto.protocol.Response {
+    s.requests.push(request.clone())
+    match request.command {
+        "addText" => {
+            s.texts.push((request.text ?? "").clone())
+            pasto.protocol.Response { item: .Some(memory_item(s, 1)), ..success("Added") }
+        },
+        "get" => {
+            let n = std.num.parse_u64((request.targets ?? []).get_cloned(0) ?? "") ?? 0
+            if n == 0 || n > s.texts.len() { return failure("Item not found") }
+            pasto.protocol.Response { item: .Some(memory_item(s, n)), message: .None, ..success("") }
+        },
+        "list" | "search" => {
+            let items: Vec<pasto.protocol.Item> = [memory_item(s, i) for i in 1..=s.texts.len()]
+            pasto.protocol.Response { items: .Some(items), message: .None, ..success("") }
+        },
+        "pinboardsList" => {
+            let board = pasto.protocol.Pinboard {
+                index: 1,
+                id: "b0000000-0000-4000-8000-000000000000",
+                short_id: "b0000000",
+                name: "My Work",
+                color_hex: "#FF0000",
+                sort_order: 0,
+                item_count: 0,
+            }
+            pasto.protocol.Response { pinboards: .Some([board]), message: .None, ..success("") }
+        },
+        "fail" => failure("It failed"),
+        _ => success("OK"),
+    }
+}
+
+/// Item `n`, counting from 1 at the newest.
+priv fn memory_item(s: MemoryStore, n: u64) -> pasto.protocol.Item {
+    let text = s.texts[s.texts.len() - n].clone()
+    pasto.protocol.Item {
+        index: n.to_i64(),
+        id: "a0000000-0000-4000-8000-000000000000",
+        short_id: "a0000000",
+        kind: "text",
+        content_type: "text",
+        created_at: "2026-01-01T00:00:00Z",
+        custom_title: .None,
+        preview: text.clone(),
+        text_content: .Some(text.clone()),
+        character_count: text.len().to_i64(),
+        total_size_bytes: text.len().to_i64(),
+        is_pinned: false,
+        pinboards: [],
+        source_app_name: .None,
+        source_app_bundle_id: .None,
+        detected_url: .None,
+        link_title: .None,
+        color: .None,
+        image_width: .None,
+        image_height: .None,
+        ocr_text: .None,
+        file_paths: .None,
+        formats: .None,
+        source_app_color_hex: .None,
+    }
+}
