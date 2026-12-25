@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{App, AppSpec, Cx, El, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::fake::Fake;
 use crate::wire::Request;
@@ -26,7 +26,12 @@ impl<S> Stage<S> {
         size: (f32, f32),
         fake: Rc<RefCell<Fake>>,
     ) -> Self {
-        let mut stage = Self { rt: Runtime::new(state, view, size, Env::new(true, 1.0)), fake };
+        // Unlike `Runtime::new`, this keeps Rune's system calls, such as opening System Settings,
+        // in memory.
+        let rt = App::new(AppSpec::new("Test", size, || unreachable!(), view))
+            .init(|| state)
+            .headless_runtime(size, Env::new(true, 1.0));
+        let mut stage = Self { rt, fake };
         stage.settle();
         stage.fake.borrow_mut().log.clear();
         stage

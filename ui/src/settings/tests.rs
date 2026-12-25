@@ -138,3 +138,25 @@ fn granting_the_permission_shows_when_the_window_is_focused_again() {
     stage.rt.update(|s, tx| s.focused(true, tx));
     assert!(stage.rt.state.status.accessibility_trusted);
 }
+
+#[test]
+fn the_permission_button_opens_the_system_settings() {
+    use rune::privacy::{SystemSettingsPane, take_open_settings_requests};
+    let mut fake = Fake::sample();
+    fake.settings.has_completed_onboarding = Some(false);
+    let mut stage = Stage::on(Tab::General, fake);
+    stage.click("next");
+    stage.click("next");
+    take_open_settings_requests();
+    stage.click("open-permission");
+    assert_eq!(take_open_settings_requests(), [SystemSettingsPane::Accessibility]);
+    assert_eq!(stage.rt.state.notice, None);
+}
+
+#[test]
+fn link_previews_can_be_turned_off() {
+    let mut stage = Stage::on(Tab::Rules, Fake::sample());
+    stage.click("link_previews_enabled");
+    let off = Settings { link_previews_enabled: Some(false), ..Settings::default() };
+    assert_eq!(stage.changed(), off);
+}

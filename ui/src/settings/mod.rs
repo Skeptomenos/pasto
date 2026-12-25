@@ -350,9 +350,14 @@ impl Preferences {
         });
     }
 
+    /// `Tx::open_url` only opens web and mail links, so it can't be used here.
     fn open_permission_settings(&mut self, tx: &mut Tx) {
-        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-        if let Err(error) = tx.open_url(pane) {
+        use rune::privacy::{Permission, open_privacy_settings, request};
+        // Asking is what puts Pasto in the list, so that there is something to turn on.
+        if !self.status.accessibility_trusted {
+            request(Permission::Accessibility, |_| {});
+        }
+        if let Err(error) = open_privacy_settings(Permission::Accessibility) {
             self.say(format!("Can't open System Settings: {error}"), tx);
         }
     }
