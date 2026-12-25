@@ -27,7 +27,7 @@ pub fn Rgba.hex(c: Rgba) -> str {
 }
 
 priv fn push_hex(mut out: str, digit: u64) {
-    out.push_byte(std.text.ascii_upper(std.enc.hex_digit_lower(digit)))
+    out.push_byte(std.text.ascii_upper(std.enc.hex_digit_lower(digit)) & 127)
 }
 
 /// `rgb(r, g, b)`, or `rgba(r, g, b, a)` when the colour isn't opaque.

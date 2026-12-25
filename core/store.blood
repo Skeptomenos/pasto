@@ -1,0 +1,837 @@
+/// The clipboard history in SQLite. Callers provide the database, normally
+/// `sql.sqlite.Open(path, .{})` after `prepare_file(path)`, and then call `init` once.
+///
+/// Items are addressed by `seq`, their row number, inside the core and by `id`, a lower-case UUID,
+/// everywhere else. Times are nanoseconds since 1970 in UTC, passed in by the caller.
+namespace pasto.store
+
+/// The database can't be used, in words a user can act on.
+@derive(Eq, Show)
+pub struct StoreError {
+    pub message: str,
+}
+
+const SCHEMA_VERSION: i64 = 1
+
+const SCHEMA_1: str = """
+    CREATE TABLE items(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        content_type TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        text_content TEXT,
+        file_paths TEXT,
+        character_count INTEGER NOT NULL,
+        total_size INTEGER NOT NULL,
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        source_app_id TEXT,
+        source_app_name TEXT,
+        source_app_path TEXT,
+        source_app_color TEXT,
+        custom_title TEXT,
+        detected_color TEXT,
+        detected_url TEXT,
+        link_title TEXT,
+        ocr_text TEXT,
+        image_width INTEGER,
+        image_height INTEGER,
+        search_text TEXT NOT NULL,
+        search_app TEXT NOT NULL
+    );
+    CREATE INDEX items_by_hash ON items(content_hash);
+    CREATE TABLE item_contents(
+        item_seq INTEGER NOT NULL REFERENCES items(seq) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        value BLOB NOT NULL,
+        PRIMARY KEY(item_seq, position)
+    );
+    CREATE TABLE item_previews(
+        item_seq INTEGER PRIMARY KEY REFERENCES items(seq) ON DELETE CASCADE,
+        value BLOB NOT NULL
+    );
+    CREATE TABLE pinboards(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        color_hex TEXT NOT NULL,
+        sort_order INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE item_pinboards(
+        item_seq INTEGER NOT NULL REFERENCES items(seq) ON DELETE CASCADE,
+        pinboard_seq INTEGER NOT NULL REFERENCES pinboards(seq) ON DELETE CASCADE,
+        PRIMARY KEY(item_seq, pinboard_seq)
+    );
+    CREATE INDEX item_pinboards_by_pinboard ON item_pinboards(pinboard_seq);
+    CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE legacy_imports(id TEXT PRIMARY KEY);
+    """
+
+// Opening
+
+/// The store's path: `$PASTO_STORE_PATH`, or the platform's place for application data.
+pub fn default_path() -> str needs { std.sys.Env } {
+    path_for(std.os.target(), std.sys.Env.var("PASTO_STORE_PATH"), std.sys.Env.var("XDG_DATA_HOME"), std.sys.Env.var("HOME") ?? "")
+}
+
+/// The macOS name isn't `pasto.sqlite`, because on a case-insensitive volume that's the Swift
+/// app's own store, `Pasto.sqlite`.
+priv fn path_for(os: std.os.Os, chosen: Option<str>, data_home: Option<str>, home: str) -> str {
+    if chosen is .Some(path) && !path.is_empty() { return path.clone() }
+    if os is .MacOs { return std.path.join(home, "Library/Application Support/Pasto/history.sqlite") }
+    // The XDG rules ignore a relative path.
+    if data_home is .Some(dir) && dir.starts_with("/") { return std.path.join(dir, "pasto/pasto.sqlite") }
+    std.path.join(home, ".local/share/pasto/pasto.sqlite")
+}
+
+/// Marks a database as Pasto's, in the field SQLite's header keeps for that: `Psto`.
+const APPLICATION_ID: i64 = 0x5073746F
+
+/// Readies `path` for `sql.sqlite.Open`, which must not see a file this refuses: opening one for
+/// writing can already change it. A new store gets a private directory (0700) and file (0600). An
+/// existing file is only read, without locks or helper files, and refused unless it's Pasto's.
+pub fn prepare_file(path: str) needs { std.sys.Fs } fails { StoreError } {
+    try { prepare_path(path)? } catch {
+        std.sys.IoError { path: at, kind } => fail StoreError { message: "Can't open the clipboard store at $at: ${kind.message()}" },
+        StoreError { message } => fail StoreError { message },
+    }
+}
+
+priv fn prepare_path(path: str) needs { std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    if !std.sys.Fs.exists(path)? {
+        make_private_parent(path)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600)?
+        std.sys.Fs.close(move fd)?
+        return
+    }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size == 0 { return }
+    let head = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 100, mut head)?
+    if head.len() < 100 || !head.view_of()[0..16].eq(b"SQLite format 3\x00") { fail unreadable(path) }
+    let mark: i64 = 0
+    for i in 68..72 { mark = mark * 256 + head.view_of()[i].to_i64() }
+    if mark == APPLICATION_ID { return }
+    // A store that stopped while it was being created may lack the mark, or have it only in its log.
+    if mentions(path, b"CREATE TABLE ZCLIPBOARDITEM")? {
+        fail StoreError { message: "$path is the history of the Swift version of Pasto. It wasn't changed. Choose another path for the new store, then run `pasto import-legacy` to copy the history." }
+    }
+    if mark == 0 && (mentions(path, OWN_TABLE)? || !mentions(path, b"CREATE TABLE")?) { return }
+    fail StoreError { message: "$path is a database of some other program. It wasn't changed. Choose another path for the clipboard store." }
+}
+
+const OWN_TABLE: str = "CREATE TABLE legacy_imports("
+
+/// Whether the database at `path` or its log holds `text` anywhere.
+priv fn mentions(path: str, text: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if file_mentions(path, text)? { return true }
+    std.sys.Fs.exists("$path-wal")? && file_mentions("$path-wal", text)?
+}
+
+priv fn file_mentions(path: str, text: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    while true {
+        let part = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, at, 1 << 20, mut part)?
+        if std.bytes.rfind(part.view_of(), text).is_some() { return true }
+        if got < 1 << 20 { return false }
+        // Read the end again, in case the text runs across it.
+        at += got - text.len()
+    }
+    false
+}
+
+priv fn make_private_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(dir) = try std.path.parent(path) else { return }
+    if dir.is_empty() || std.sys.Fs.exists(dir)? { return }
+    if (try std.path.parent(dir)) is .Ok(above) && !above.is_empty() { std.sys.Fs.make_dir_all(above)? }
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+}
+
+priv fn unreadable(path: str) -> StoreError {
+    StoreError { message: "$path isn't a readable Pasto database. Nothing in it was changed; move it somewhere else to start with an empty history." }
+}
+
+/// The message for an error from opening the database at `path` or from `init`.
+pub fn open_error(path: str, e: sql.Error) -> StoreError {
+    match e {
+        .Busy | .Timeout => StoreError { message: "The clipboard store at $path is in use by another program; try again." },
+        .MigrationMismatch { .. } => StoreError { message: "The clipboard store at $path has an unknown layout. Nothing in it was changed; use the Pasto version that made it, or move it somewhere else." },
+        _ => unreadable(path),
+    }
+}
+
+/// The message for an error from a query on an open store.
+pub fn query_error(e: sql.Error) -> StoreError {
+    match e {
+        .Busy | .Timeout => StoreError { message: "The clipboard store is busy; try again" },
+        _ => StoreError { message: "The clipboard store failed: $e" },
+    }
+}
+
+/// Creates or upgrades the tables. A store made by a newer Pasto is refused.
+pub fn init() needs { sql.Db } fails { sql.Error, StoreError } {
+    let known: Vec<sql.Migration> = [sql.Migration { version: SCHEMA_VERSION, name: "history", up: SCHEMA_1 }]
+    let versioned = sql"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()?
+    if versioned > 0 {
+        let newest = sql"SELECT max(version) FROM schema_migrations".scalar_opt<i64>()? ?? 0
+        if newest > SCHEMA_VERSION {
+            fail StoreError { message: "The clipboard store was made by a newer version of Pasto (layout $newest; this one knows $SCHEMA_VERSION). Update Pasto to open it." }
+        }
+    }
+    let _ = sql.migrate(known)?
+    if sql"PRAGMA application_id".scalar<i64>()? != APPLICATION_ID {
+        let _ = sql"PRAGMA application_id = 1349743727".exec()?
+        // Moves the mark from the log into the file, where `prepare_file` looks first.
+        let _ = sql"PRAGMA wal_checkpoint(TRUNCATE)".exec()?
+    }
+}
+
+/// A random lower-case UUID.
+pub fn new_id() -> str needs { std.sys.Random } fails { sql.Error } {
+    let made = try std.Uuid.v4()
+    if made is .Ok(id) { id.text() } else { fail sql.Error.Internal }
+}
+
+// Settings
+
+priv fn get_value(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM settings WHERE key = $key".scalar_opt<str>()?
+}
+
+priv fn set_value(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO settings(key, value) VALUES($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value".exec()?
+}
+
+/// Every setting, using the default for any that was never changed.
+pub fn settings() -> pasto.protocol.Settings needs { sql.Db } fails { sql.Error } {
+    let defaults = pasto.settings.defaults()
+    let .Some(text) = get_value("settings")? else { return defaults }
+    let .Ok(saved) = try std.json.decode<pasto.protocol.Settings>(text) else { fail sql.Error.Decode }
+    pasto.settings.clamped(pasto.settings.merge(defaults, saved))
+}
+
+pub fn save_settings(s: pasto.protocol.Settings) needs { sql.Db } fails { sql.Error } {
+    set_value("settings", std.json.encode<pasto.protocol.Settings>(s))?
+}
+
+// Reading items
+
+@derive(sql.Row, Eq, Show)
+pub struct Key {
+    pub seq: i64,
+    pub id: str,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Item {
+    pub seq: i64,
+    pub id: str,
+    pub created_at: i64,
+    pub content_type: str,
+    pub kind: str,
+    pub text_content: Option<str>,
+    /// A JSON array of absolute paths.
+    pub file_paths: Option<str>,
+    pub character_count: i64,
+    pub total_size: i64,
+    pub is_pinned: bool,
+    pub source_app_id: Option<str>,
+    pub source_app_name: Option<str>,
+    pub source_app_color: Option<str>,
+    pub custom_title: Option<str>,
+    pub detected_color: Option<str>,
+    pub detected_url: Option<str>,
+    pub link_title: Option<str>,
+    pub ocr_text: Option<str>,
+    pub image_width: Option<i64>,
+    pub image_height: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct Label {
+    pub item_seq: i64,
+    pub label: str,
+}
+
+/// The names of the Pinboards items are on, and the types of the formats stored for them.
+pub struct Labels {
+    pinboards: Map<i64, Vec<str>>,
+    formats: Map<i64, Vec<str>>,
+}
+
+priv fn grouped(rows: Vec<Label>) -> Map<i64, Vec<str>> {
+    let out = Map.new<i64, Vec<str>>()
+    for r in rows {
+        let names = out.get(r.item_seq) ?? []
+        names.push(r.label.clone())
+        out.insert(r.item_seq, names)
+    }
+    out
+}
+
+/// The labels of one item, or of every item when `seq` is missing. For a list, one call for all is
+/// far quicker than a call for each.
+pub fn labels(seq: Option<i64>) -> Labels needs { sql.Db } fails { sql.Error } {
+    let links = sql"SELECT l.item_seq AS item_seq, p.name AS label FROM item_pinboards l JOIN pinboards p ON p.seq = l.pinboard_seq"
+    let formats = sql"SELECT item_seq, mime AS label FROM item_contents WHERE size > 0"
+    let links_order = sql"ORDER BY p.sort_order, p.created_at, p.seq"
+    if seq is .Some(only) {
+        return Labels {
+            pinboards: grouped(sql"$links WHERE l.item_seq = $only $links_order".query_as<Label>()?),
+            formats: grouped(sql"$formats AND item_seq = $only ORDER BY position".query_as<Label>()?),
+        }
+    }
+    Labels {
+        pinboards: grouped(sql"$links $links_order".query_as<Label>()?),
+        formats: grouped(sql"$formats ORDER BY item_seq, position".query_as<Label>()?),
+    }
+}
+
+/// The names of the Pinboards the item is on, in the user's order.
+pub fn Labels.pinboards_of(l: Labels, i: Item) -> Vec<str> { l.pinboards.get(i.seq) ?? [] }
+
+/// What the item can be pasted or read as, one of each short label. Text comes last.
+pub fn Labels.formats_of(l: Labels, i: Item) -> Vec<str> {
+    let names = l.formats.get(i.seq) ?? []
+    if (i.text_content ?? "") != "" { names.push(pasto.kind.PLAIN.clone()) }
+    let out: Vec<str> = []
+    let labels: Vec<str> = []
+    for name in names {
+        let label = pasto.kind.format_label(name)
+        if labels.contains(label) { continue }
+        labels.push(label)
+        out.push(name.clone())
+    }
+    out
+}
+
+pub fn Item.paths(i: Item) -> Vec<str> {
+    let .Some(text) = i.file_paths else { return [] }
+    std.json.decode<Vec<str>>(text) ?? []
+}
+
+/// What the item says in a list or a joined stack: its text, `Image`, a file name or a file count.
+pub fn Item.display_text(i: Item) -> str {
+    match i.content_type {
+        "image" => "Image",
+        "file" => {
+            let paths = i.paths()
+            if paths.len() == 1 { std.path.file_name(paths[0]) ?? paths[0].clone() } else { "${paths.len()} files" }
+        },
+        _ => i.text_content.clone() ?? "",
+    }
+}
+
+priv fn columns() -> sql.Query {
+    sql"seq, id, created_at, content_type, kind, text_content, file_paths, character_count, total_size, is_pinned, source_app_id, source_app_name, source_app_color, custom_title, detected_color, detected_url, link_title, ocr_text, image_width, image_height"
+}
+
+priv fn newest_first(order: str) -> sql.Query {
+    if order == pasto.settings.DATE_ADDED {
+        sql"ORDER BY created_at DESC, seq DESC"
+    } else {
+        sql"ORDER BY last_used_at DESC, created_at DESC, seq DESC"
+    }
+}
+
+/// Every item, newest first in the given `sortOrder`. An item's place here is its history index.
+pub fn keys(order: str) -> Vec<Key> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT seq, id FROM items ${newest_first(order)}".query_as<Key>()?
+}
+
+/// Which items to list. Each part that's set narrows the result.
+pub struct Filter {
+    pub query: Option<str> = .None,
+    pub pinboard_seq: Option<i64> = .None,
+    pub pinned_only: bool = false,
+    pub kind: Option<str> = .None,
+    pub app: Option<str> = .None,
+    pub span: Option<pasto.kind.Span> = .None,
+    /// No limit when zero or less.
+    pub limit: i64 = 0,
+}
+
+/// The matching items. A text search answers in the order items were created, as the Swift app
+/// does; everything else follows `order`.
+pub fn list(f: Filter, order: str) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let q = sql.begin(8, 512)
+    q.lit("SELECT ")
+    q.push_query(columns())
+    q.lit(" FROM items WHERE 1 = 1")
+    if f.query is .Some(text) { q.push_query(sql" AND instr(search_text, ${pasto.text.fold(text)}) > 0") }
+    if f.pinboard_seq is .Some(board) { q.push_query(sql" AND seq IN (SELECT item_seq FROM item_pinboards WHERE pinboard_seq = $board)") }
+    if f.pinned_only { q.lit(" AND is_pinned = 1") }
+    if f.kind is .Some(kind) { q.push_query(sql" AND kind = $kind") }
+    if f.app is .Some(app) { q.push_query(sql" AND instr(search_app, ${pasto.text.fold(app)}) > 0") }
+    if f.span is .Some(span) { q.push_query(sql" AND created_at >= ${span.from_ns} AND created_at < ${span.to_ns}") }
+    q.lit(" ")
+    q.push_query(newest_first(if f.query.is_some() { pasto.settings.DATE_ADDED } else { order }))
+    if f.limit > 0 { q.push_query(sql" LIMIT ${f.limit}") }
+    q.finish().query_as<Item>()?
+}
+
+pub fn item(seq: i64) -> Item needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${columns()} FROM items WHERE seq = $seq".query_one<Item>()?
+}
+
+pub fn find(id: str) -> Option<Item> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${columns()} FROM items WHERE id = $id".query_opt<Item>()?
+}
+
+/// How many items there are, and how many of them are pinned.
+pub fn counts() -> (i64, i64) needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT count(*) FROM items".scalar<i64>()?
+    let pinned = sql"SELECT count(*) FROM items WHERE is_pinned = 1".scalar<i64>()?
+    (all, pinned)
+}
+
+@derive(sql.Row)
+priv struct Content {
+    pub mime: str,
+    pub value: Vec<u8>,
+}
+
+/// The bytes of every stored format, in order.
+pub fn contents(seq: i64) -> Vec<pasto.Format> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT mime, value FROM item_contents WHERE item_seq = $seq ORDER BY position".query_as<Content>()?
+    let out: Vec<pasto.Format> = []
+    for r in move rows {
+        let Content { mime, value } = move r
+        out.push(pasto.Format { mime, data: value })
+    }
+    out
+}
+
+/// The picture shown for an item: a thumbnail, or a link's preview image.
+pub fn preview(seq: i64) -> Option<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM item_previews WHERE item_seq = $seq".scalar_opt<Vec<u8>>()?
+}
+
+pub fn set_preview(seq: i64, picture: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO item_previews(item_seq, value) VALUES($seq, $picture) ON CONFLICT(item_seq) DO UPDATE SET value = excluded.value".exec()?
+}
+
+// Adding items
+
+/// Where a clip came from. `id` is a window class or desktop file name, `color_hex` is `#RRGGBB`.
+@derive(Eq, Show)
+pub struct SourceApp {
+    pub id: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub color_hex: Option<str> = .None,
+}
+
+pub struct NewItem {
+    /// `text`, `rtf`, `image` or `file`.
+    pub content_type: str,
+    /// Items with the same hash and the same sort of content are the same clip.
+    pub hash: str,
+    pub text: Option<str> = .None,
+    pub paths: Vec<str> = [],
+    pub formats: Vec<pasto.Format> = [],
+    pub size: i64 = 0,
+    pub image_width: Option<i64> = .None,
+    pub image_height: Option<i64> = .None,
+    pub preview: Option<Vec<u8>> = .None,
+    pub source: Option<SourceApp> = .None,
+}
+
+pub fn hash_text(text: str) -> str { pasto.text.sha256_hex(text) }
+
+/// The order files were picked in doesn't matter.
+pub fn hash_files(paths: Vec<str>) -> str {
+    let sorted = [ "file://$p" for p in paths ]
+    sorted.sort()
+    pasto.text.sha256_hex(std.text.join(sorted, "\n"))
+}
+
+pub fn hash_formats(formats: Vec<pasto.Format>) -> str {
+    let h = std.crypto.Sha256.new()
+    for f in formats { h.update(f.data) }
+    std.enc.hex_32(h.finish())
+}
+
+/// The format to measure, preview and hand out as the image: PNG, then TIFF, then the first.
+pub fn primary_image(formats: Vec<pasto.Format>) -> Option<pasto.Format> {
+    for mime in ["image/png", "image/tiff"] {
+        for f in formats {
+            if f.mime == mime { return .Some(f.clone()) }
+        }
+    }
+    formats.get_cloned(0)
+}
+
+@derive(Eq, Show)
+pub struct Added {
+    pub key: Key,
+    /// `false` when the clip was already in the history and moved to the top.
+    pub is_new: bool,
+}
+
+/// Stores a clip, or moves the one it repeats to the top and gives it the new source app. HTML is
+/// added to a repeated text that had none.
+pub fn add(new: NewItem, now: i64) -> Added needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } { add_in_tx(new, now)? }
+    }?
+}
+
+priv fn add_in_tx(new: NewItem, now: i64) -> Added needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let text_like = new.content_type == "text" || new.content_type == "rtf"
+    let same = if text_like { sql"content_type IN ('text', 'rtf')" } else { sql"content_type = ${new.content_type}" }
+    let existing = sql"SELECT seq, id FROM items WHERE content_hash = ${new.hash} AND $same LIMIT 1".query_opt<Key>()?
+    if existing is .Some(key) {
+        if new.source is .Some(app) { set_source(key.seq, app)? }
+        if text_like { add_missing_html(key.seq, new.formats)? }
+        touch(key.seq, now)?
+        return Added { key: key.clone(), is_new: false }
+    }
+
+    let key = insert(new, new_id()?, now, next_use(now)?)?
+    reindex(key.seq)?
+    Added { key, is_new: true }
+}
+
+priv fn insert(new: NewItem, id: str, created: i64, used: i64) -> Key needs { sql.Db } fails { sql.Error } {
+    let found = if new.text is .Some(t) { pasto.kind.detect(t) } else {
+        pasto.kind.Detected { kind: new.content_type.clone(), color_hex: .None, url: .None }
+    }
+    let characters: i64 = if new.text is .Some(t) { pasto.text.count(t).to_i64() } else { 0 }
+    let paths: Option<str> = if new.paths.is_empty() { .None } else { .Some(std.json.encode<Vec<str>>(new.paths)) }
+    let app = new.source.clone() ?? SourceApp {}
+    let key = sql"""
+        INSERT INTO items(
+            id, created_at, last_used_at, content_type, content_hash, kind, text_content, file_paths,
+            character_count, total_size, source_app_id, source_app_name, source_app_path, source_app_color,
+            detected_color, detected_url, image_width, image_height, search_text, search_app
+        ) VALUES(
+            $id, $created, $used, ${new.content_type}, ${new.hash}, ${found.kind}, ${new.text}, $paths,
+            $characters, ${new.size}, ${app.id}, ${app.name}, ${app.path}, ${app.color_hex},
+            ${found.color_hex}, ${found.url}, ${new.image_width}, ${new.image_height}, '', ''
+        ) RETURNING seq, id
+        """.returning_one<Key>()?
+    for i in 0..new.formats.len() { put_content(key.seq, i.to_i64(), new.formats[i])? }
+    if new.preview is .Some(picture) { set_preview(key.seq, picture)? }
+    key
+}
+
+priv fn put_content(seq: i64, position: i64, f: pasto.Format) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO item_contents(item_seq, position, mime, size, value) VALUES($seq, $position, ${f.mime}, ${f.data.len().to_i64()}, ${f.data})".exec()?
+}
+
+priv fn add_missing_html(seq: i64, formats: Vec<pasto.Format>) needs { sql.Db } fails { sql.Error } {
+    let html = pasto.kind.HTML
+    for f in formats {
+        if f.mime != html || f.data.is_empty() { continue }
+        let there = sql"SELECT count(*) FROM item_contents WHERE item_seq = $seq AND mime = $html".scalar<i64>()?
+        if there > 0 { return }
+        // HTML goes first, because it's the richest of the text formats.
+        let first = sql"SELECT min(position) FROM item_contents WHERE item_seq = $seq".scalar_opt<i64>()? ?? 1
+        put_content(seq, first - 1, f)?
+        return
+    }
+}
+
+/// Rebuilds what searches match against, after any searched field changed.
+priv fn reindex(seq: i64) needs { sql.Db } fails { sql.Error } {
+    let i = item(seq)?
+    let parts: Vec<str> = []
+    for field in [i.text_content.clone(), i.custom_title.clone(), i.link_title.clone(), i.detected_url.clone(), i.source_app_name.clone(), i.ocr_text.clone()] {
+        if field is .Some(text) { parts.push(text.clone()) }
+    }
+    for p in i.paths() { parts.push(p.clone()) }
+    // The separator keeps a query from matching across two fields.
+    let text = pasto.text.fold(std.text.join(parts, "\u{1f}"))
+    let app = pasto.text.fold("${i.source_app_name ?? ""}\u{1f}${i.source_app_id ?? ""}")
+    let _ = sql"UPDATE items SET search_text = $text, search_app = $app WHERE seq = $seq".exec()?
+}
+
+priv fn set_source(seq: i64, app: SourceApp) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE items SET source_app_id = ${app.id}, source_app_name = ${app.name}, source_app_path = ${app.path}, source_app_color = ${app.color_hex} WHERE seq = $seq".exec()?
+    reindex(seq)?
+}
+
+// Changing items
+
+/// A last-used time after every other one, even when two uses share a clock reading or the clock
+/// was set back.
+priv fn next_use(now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let latest = sql"SELECT max(last_used_at) FROM items".scalar_opt<i64>()?
+    if latest is .Some(t) { std.num.max(now, t + 1) } else { now }
+}
+
+/// Makes the item the most recently used.
+pub fn touch(seq: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let used = next_use(now)?
+    let _ = sql"UPDATE items SET last_used_at = $used WHERE seq = $seq".exec()?
+}
+
+/// Sets the custom title, or clears it when it's missing or blank.
+pub fn rename(seq: i64, title: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let clean = pasto.text.non_blank(title)
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"UPDATE items SET custom_title = $clean WHERE seq = $seq".exec()?
+            reindex(seq)?
+        }
+    }?
+}
+
+/// Replaces an item's text. Its rich formats and link details described the old text, so they go.
+pub fn edit_text(seq: i64, text: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } { edit_in_tx(seq, text, now)? }
+    }?
+}
+
+priv fn edit_in_tx(seq: i64, text: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let found = pasto.kind.detect(text)
+    let hash = hash_text(text)
+    let _ = sql"UPDATE items SET content_type = 'text', content_hash = $hash, kind = ${found.kind}, text_content = $text, character_count = ${pasto.text.count(text).to_i64()}, total_size = ${text.len().to_i64()}, detected_color = ${found.color_hex}, detected_url = ${found.url}, link_title = NULL WHERE seq = $seq".exec()?
+    let _ = sql"DELETE FROM item_contents WHERE item_seq = $seq".exec()?
+    let _ = sql"DELETE FROM item_previews WHERE item_seq = $seq".exec()?
+    reindex(seq)?
+    touch(seq, now)?
+}
+
+pub fn set_ocr_text(seq: i64, text: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"UPDATE items SET ocr_text = $text WHERE seq = $seq".exec()?
+            reindex(seq)?
+        }
+    }?
+}
+
+pub fn set_link_title(seq: i64, title: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"UPDATE items SET link_title = $title WHERE seq = $seq".exec()?
+            reindex(seq)?
+        }
+    }?
+}
+
+// Removing items. Each function answers the IDs it deleted.
+
+priv fn delete_all(keys: Vec<Key>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if keys.is_empty() { return [] }
+    sql.tx_write { mut tx =>
+        for k in keys { let _ = tx.exec(sql"DELETE FROM items WHERE seq = ${k.seq}")? }
+    }?
+    [ k.id.clone() for k in keys ]
+}
+
+pub fn delete(keys: Vec<Key>) -> Vec<str> needs { sql.Db } fails { sql.Error } { delete_all(keys)? }
+
+pub fn clear(include_pinned: bool) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let doomed = if include_pinned {
+        sql"SELECT seq, id FROM items".query_as<Key>()?
+    } else {
+        sql"SELECT seq, id FROM items WHERE is_pinned = 0".query_as<Key>()?
+    }
+    delete_all(doomed)?
+}
+
+/// Deletes the unpinned items past the first `limit` in the given order. Pinned items don't count.
+pub fn prune(limit: i64, order: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    delete_all(sql"SELECT seq, id FROM items WHERE is_pinned = 0 ${newest_first(order)} LIMIT -1 OFFSET $limit".query_as<Key>()?)?
+}
+
+/// Deletes the unpinned items created before `cutoff`.
+pub fn expire(cutoff: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    delete_all(sql"SELECT seq, id FROM items WHERE is_pinned = 0 AND created_at < $cutoff".query_as<Key>()?)?
+}
+
+// Pinboards
+
+@derive(sql.Row, Eq, Show)
+pub struct Pinboard {
+    pub seq: i64,
+    pub id: str,
+    pub name: str,
+    pub color_hex: str,
+    pub sort_order: i64,
+    pub item_count: i64,
+}
+
+/// Every Pinboard, in the user's order.
+pub fn pinboards() -> Vec<Pinboard> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT seq, id, name, color_hex, sort_order, (SELECT count(*) FROM item_pinboards WHERE pinboard_seq = pinboards.seq) AS item_count FROM pinboards ORDER BY sort_order, created_at, seq".query_as<Pinboard>()?
+}
+
+pub fn pinboard(seq: i64) -> Pinboard needs { sql.Db } fails { sql.Error } {
+    for b in pinboards()? {
+        if b.seq == seq { return b.clone() }
+    }
+    fail sql.Error.NotFound
+}
+
+/// Adds a Pinboard after the others and answers its row number. A blank name becomes `New Pinboard`.
+pub fn create_pinboard(name: str, color_hex: str, now: i64) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let clean = pasto.text.non_blank(.Some(name.clone())) ?? "New Pinboard"
+    let last = sql"SELECT max(sort_order) FROM pinboards".scalar_opt<i64>()? ?? -1
+    let key = sql"INSERT INTO pinboards(id, name, color_hex, sort_order, created_at) VALUES(${new_id()?}, $clean, $color_hex, ${last + 1}, $now) RETURNING seq, id".returning_one<Key>()?
+    key.seq
+}
+
+pub fn rename_pinboard(seq: i64, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pinboards SET name = $name WHERE seq = $seq".exec()?
+}
+
+pub fn recolor_pinboard(seq: i64, color_hex: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pinboards SET color_hex = $color_hex WHERE seq = $seq".exec()?
+}
+
+/// Saves the order the Pinboards are given in.
+pub fn order_pinboards(seqs: Vec<i64>) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        for i in 0..seqs.len() {
+            let _ = tx.exec(sql"UPDATE pinboards SET sort_order = ${i.to_i64()} WHERE seq = ${seqs[i]}")?
+        }
+    }?
+}
+
+/// Deletes a Pinboard. Its items stay in the history, unpinned if they're on no other Pinboard.
+pub fn delete_pinboard(seq: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"UPDATE items SET is_pinned = 0 WHERE seq IN (SELECT item_seq FROM item_pinboards WHERE pinboard_seq = $seq) AND seq NOT IN (SELECT item_seq FROM item_pinboards WHERE pinboard_seq <> $seq)")?
+        let _ = tx.exec(sql"DELETE FROM pinboards WHERE seq = $seq")?
+    }?
+}
+
+/// Pins an item without putting it on a Pinboard.
+pub fn pin(seq: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE items SET is_pinned = 1 WHERE seq = $seq".exec()?
+}
+
+/// Unpins an item and takes it off every Pinboard.
+pub fn unpin(seq: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM item_pinboards WHERE item_seq = $seq")?
+        let _ = tx.exec(sql"UPDATE items SET is_pinned = 0 WHERE seq = $seq")?
+    }?
+}
+
+/// Pins an item to one Pinboard, moving it off any other: a card has one category.
+pub fn pin_to(seq: i64, pinboard_seq: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM item_pinboards WHERE item_seq = $seq")?
+        let _ = tx.exec(sql"INSERT INTO item_pinboards(item_seq, pinboard_seq) VALUES($seq, $pinboard_seq)")?
+        let _ = tx.exec(sql"UPDATE items SET is_pinned = 1 WHERE seq = $seq")?
+    }?
+}
+
+/// Takes an item off a Pinboard, and unpins it when that was its last one.
+pub fn unpin_from(seq: i64, pinboard_seq: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM item_pinboards WHERE item_seq = $seq AND pinboard_seq = $pinboard_seq")?
+        let _ = tx.exec(sql"UPDATE items SET is_pinned = 0 WHERE seq = $seq AND NOT EXISTS (SELECT 1 FROM item_pinboards WHERE item_seq = $seq)")?
+    }?
+}
+
+/// Adds the three starter Pinboards the first time it's called, unless there are some already.
+pub fn seed_pinboards(now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if get_value("seededPinboards")?.is_some() { return }
+    if pinboards()?.is_empty() {
+        let _ = create_pinboard("Useful Links", "#FF453A", now)?
+        let _ = create_pinboard("Important Notes", "#FFD60A", now)?
+        let _ = create_pinboard("Code Snippets", "#0A84FF", now)?
+    }
+    set_value("seededPinboards", "true")?
+}
+
+// Restoring what another store held
+
+/// What an imported item had besides its content.
+pub struct Restored {
+    pub id: str,
+    pub created_at: i64,
+    pub last_used_at: i64,
+    pub is_pinned: bool,
+    pub custom_title: Option<str>,
+    pub link_title: Option<str>,
+    pub ocr_text: Option<str>,
+    pub pinboards: Vec<i64>,
+}
+
+/// Whether an earlier import handled this item or Pinboard.
+pub fn was_imported(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM legacy_imports WHERE id = $id".scalar<i64>()? > 0
+}
+
+priv fn mark_imported(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT OR IGNORE INTO legacy_imports(id) VALUES($id)".exec()?
+}
+
+/// Adds an item with its old identity and dates. A clip that was also copied since the move keeps
+/// its own entry, which takes over the old title and pins it lacks.
+pub fn restore_item(new: NewItem, old: Restored) -> RestoredItem needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } { restore_in_tx(new, old)? }
+    }?
+}
+
+@derive(Copy)
+pub struct RestoredItem {
+    pub is_new: bool,
+    /// How many Pinboards it was put on.
+    pub links: u64,
+}
+
+priv fn restore_in_tx(new: NewItem, old: Restored) -> RestoredItem needs { sql.Db } fails { sql.Error } {
+    let existing = sql"SELECT seq, id FROM items WHERE id = ${old.id} OR (content_hash = ${new.hash} AND content_type = ${new.content_type} AND id NOT IN (SELECT id FROM legacy_imports)) LIMIT 1".query_opt<Key>()?
+    mark_imported(old.id)?
+    let is_new = existing.is_none()
+    let seq = if existing is .Some(key) { key.seq } else { insert(new, old.id, old.created_at, old.last_used_at)?.seq }
+    let _ = sql"UPDATE items SET custom_title = coalesce(custom_title, ${old.custom_title}), link_title = coalesce(link_title, ${old.link_title}), ocr_text = coalesce(ocr_text, ${old.ocr_text}) WHERE seq = $seq".exec()?
+    let linked = sql"SELECT count(*) FROM item_pinboards WHERE item_seq = $seq".scalar<i64>()?
+    let links: u64 = 0
+    if linked == 0 {
+        links = old.pinboards.len()
+        for board in old.pinboards { let _ = sql"INSERT OR IGNORE INTO item_pinboards(item_seq, pinboard_seq) VALUES($seq, $board)".exec()? }
+    }
+    if old.is_pinned || !old.pinboards.is_empty() { pin(seq)? }
+    reindex(seq)?
+    RestoredItem { is_new, links }
+}
+
+@derive(Copy)
+pub struct RestoredPinboard {
+    /// `None` when the Pinboard was imported before and has been deleted since.
+    pub seq: Option<i64>,
+    pub is_new: bool,
+}
+
+/// Finds or adds a Pinboard with its old identity. One with the same name counts as the same.
+pub fn restore_pinboard(id: str, name: str, color_hex: str, created: i64) -> RestoredPinboard needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        provide { sql.InTx(tx.id()) } { restore_pinboard_in_tx(id, name, color_hex, created)? }
+    }?
+}
+
+priv fn restore_pinboard_in_tx(id: str, name: str, color_hex: str, created: i64) -> RestoredPinboard needs { sql.Db } fails { sql.Error } {
+    let seen = was_imported(id)?
+    for b in pinboards()? {
+        if b.id == id || std.text.eq_fold(b.name, name) {
+            mark_imported(id)?
+            return RestoredPinboard { seq: .Some(b.seq), is_new: false }
+        }
+    }
+    if seen { return RestoredPinboard { seq: .None, is_new: false } }
+    mark_imported(id)?
+    let last = sql"SELECT max(sort_order) FROM pinboards".scalar_opt<i64>()? ?? -1
+    let key = sql"INSERT INTO pinboards(id, name, color_hex, sort_order, created_at) VALUES($id, $name, $color_hex, ${last + 1}, $created) RETURNING seq, id".returning_one<Key>()?
+    RestoredPinboard { seq: .Some(key.seq), is_new: true }
+}
