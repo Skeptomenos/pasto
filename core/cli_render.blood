@@ -103,7 +103,7 @@ priv fn save(path: str, data: Vec<u8>, done: str) -> Printed needs { std.sys.Fs,
         std.sys.Fs.write(full, data)?
         printed("$done $full\n")
     } catch {
-        std.sys.IoError { kind, .. } => Printed { code: 1, out: [], err: "Error writing $full: ${reason(kind)}\n" },
+        std.sys.IoError { kind, .. } => Printed { code: 1, out: [], err: "Error writing $full: ${kind.message()}\n" },
     }
 }
 
@@ -114,30 +114,6 @@ pub fn expand_home(path: str) -> str needs { std.sys.Env } {
     if path == "~" { return home }
     if path.starts_with("~/") { return std.path.join(home, path[2..].clone()) }
     path.clone()
-}
-
-/// Why a file or socket operation failed, for a person.
-pub fn reason(kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "No such file or directory",
-        .Denied => "Permission denied",
-        .Exists => "Already exists",
-        .NotDir => "Not a directory",
-        .IsDir => "Is a directory",
-        .TimedOut => "Timed out",
-        .BrokenPipe => "The other end closed the connection",
-        .WouldBlock => "Timed out",
-        .Other(code) => reason_code(code),
-        _ => "Input/output error",
-    }
-}
-
-priv fn reason_code(code: i32) -> str {
-    if code == std.os.ENOSPC { return "No space left on device" }
-    if code == std.os.EADDRINUSE { return "Address already in use" }
-    if code == std.os.EADDRNOTAVAIL { return "Cannot assign requested address" }
-    if code == std.os.ECONNREFUSED { return "Connection refused" }
-    "Input/output error (errno $code)"
 }
 
 priv fn render_items(items: Vec<pasto.protocol.Item>, quiet: bool) -> Printed needs { std.sys.Clock } {

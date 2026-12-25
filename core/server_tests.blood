@@ -2,7 +2,7 @@
 namespace pasto.server_tests
 
 /// Everything the server needs, with a real network.
-priv bundle Live = { std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed, std.sys.Stdio.Null }
+priv bundle Live = { std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Stdio.Null }
 
 priv struct Peer { fd: i32, got: std.bytes.Bytes }
 
@@ -63,9 +63,9 @@ priv fn settle(mut s: pasto.server.Server)
 
 test "a request gets one line back and the connection closes" {
     provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
-        let dir = std.r#test.TempDir.with_prefix("pasto")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let path = std.path.join(dir.path(), "p.sock")
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "p.sock")
         let s = pasto.server.Server.new()?
         defer s.close()
         s.add_socket(std.sys.Unix.listen_with_mode(path, 16, 0o600)?)?
@@ -86,9 +86,9 @@ test "a request gets one line back and the connection closes" {
 
 test "a stuck client doesn't hold up the next one" {
     provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
-        let dir = std.r#test.TempDir.with_prefix("pasto")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let path = std.path.join(dir.path(), "p.sock")
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "p.sock")
         let s = pasto.server.Server.new()?
         defer s.close()
         s.add_socket(std.sys.Unix.listen_with_mode(path, 16, 0o600)?)?
@@ -104,9 +104,9 @@ test "a stuck client doesn't hold up the next one" {
 
 test "subscribers hear about changes, and the drawer needs one" {
     provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
-        let dir = std.r#test.TempDir.with_prefix("pasto")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let path = std.path.join(dir.path(), "p.sock")
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "p.sock")
         let s = pasto.server.Server.new()?
         defer s.close()
         s.add_socket(std.sys.Unix.listen_with_mode(path, 16, 0o600)?)?
@@ -156,14 +156,14 @@ test "a bad bind address is refused" {
 
 test "the client reports a missing daemon apart from a broken one" {
     provide { Live } {
-        let dir = std.r#test.TempDir.with_prefix("pasto")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let path = std.path.join(dir.path(), "p.sock")
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "p.sock")
         assert (try pasto.server.send(path, pasto.cli.request("status"))) == .Err(.NoDaemon)
         let l = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
         std.sys.Net.close(move l)?
         assert (try pasto.server.send(path, pasto.cli.request("status"))) == .Err(.NoDaemon)
-        let long = std.path.join(dir.path(), "x".repeat(200))
+        let long = std.path.join(dir, "x".repeat(200))
         assert (try pasto.server.send(long, pasto.cli.request("status"))) is .Err(.Failed(_))
     }
 }
@@ -178,5 +178,18 @@ test "socket paths" {
     let forced: Vec<(str, str)> = [("PASTO_SOCKET_PATH", "/t/p.sock")]
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from(forced)?) } {
         assert pasto.server.socket_path_on(.Linux) == "/t/p.sock" && pasto.server.socket_path_on(.MacOs) == "/t/p.sock"
+    }
+}
+
+test "a busy MCP port is reported and never shared" {
+    provide { Live } {
+        let first = pasto.server.Server.new()?
+        defer first.close()
+        first.add_http(pasto.mcp.Endpoint { host: "0.0.0.0", port: 0 })?
+        let second = pasto.server.Server.new()?
+        defer second.close()
+        let r = try second.add_http(pasto.mcp.Endpoint { host: "127.0.0.1", port: first.http_port() })
+        assert r is .Err(e) && e.kind == .Other(std.os.EADDRINUSE)
+        assert second.mcp_url().is_none()
     }
 }

@@ -1,0 +1,34 @@
+namespace pasto.cli_run_tests
+
+test "a command prints its result, and files become absolute" {
+    let vars: Vec<(str, str)> = [("PWD", "/work/here"), ("HOME", "/h")]
+    provide { pasto.server.Backend.Memory, std.sys.Stdio.Capture, std.sys.MemFs(), std.sys.Clock.Fixed, std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+        let r = pasto.cli.request("addFiles")
+        r.file_paths = .Some(["a.txt", "../b.txt", "~/c.txt", "/d.txt"])
+        assert pasto.cli.run_request(r, pasto.cli.Output {}) == 0
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "OK\n"
+        assert pasto.server.BackendLog.requests()[0].file_paths == .Some(["/work/here/a.txt", "/work/b.txt", "/h/c.txt", "/d.txt"])
+        assert pasto.cli.run_request(pasto.cli.request("fail"), pasto.cli.Output {}) == 1
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "Error: It failed\n"
+    }
+}
+
+test "stdin is only read from a pipe" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.CaptureControl.feed_text("piped\n")
+        std.sys.Stdio.CaptureControl.set_tty(true)
+        assert pasto.cli.stdin_text().is_none()
+        std.sys.Stdio.CaptureControl.set_tty(false)
+        assert pasto.cli.stdin_text() == .Some("piped\n")
+        assert pasto.cli.stdin_text().is_none()
+    }
+}
+
+test "without a daemon the request goes to the backend beneath" {
+    provide { std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, pasto.server.Backend.Memory } {
+        provide { pasto.server.Backend.Socket("/nonexistent/pasto.sock") } {
+            assert pasto.server.Backend.run(pasto.cli.request("status")).ok
+        }
+        assert pasto.server.BackendLog.requests().len() == 1
+    }
+}

@@ -1,0 +1,57 @@
+/// Runs the `pasto` program: parses its arguments, does what they ask and answers its exit status.
+namespace pasto.cli
+
+/// Exit statuses, as in the Swift version.
+const FAILED: u8 = 1
+const BAD_USAGE: u8 = 2
+
+/// Runs one command against `Backend` and prints its result.
+pub fn run_request(request: pasto.protocol.Request, output: Output) -> u8
+    needs { pasto.server.Backend, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+{
+    let response = pasto.server.Backend.run(absolute_paths(request))
+    show(render(request, response, output, std.sys.Stdio.is_tty(1)))
+}
+
+/// Prints `p` and answers its exit status. A reader that closed the pipe early isn't an error.
+pub fn show(p: Printed) -> u8 needs { std.sys.Stdio } {
+    let wrote = try std.sys.Stdio.write_out(p.out)
+    std.sys.Stdio.write_err_bytes(p.err) ?? ()
+    match wrote {
+        .Ok(_) => p.code,
+        .Err(e) => if e.kind is .BrokenPipe { p.code } else { FAILED },
+    }
+}
+
+/// Prints why the arguments don't work.
+pub fn show_usage_error(e: ParseError) -> u8 needs { std.sys.Stdio } { show(failed(BAD_USAGE, e.message)) }
+
+/// Reports that a server couldn't run.
+pub fn show_failure(message: str) -> u8 needs { std.sys.Stdio } { show(failed(FAILED, message)) }
+
+/// The daemon runs in another directory, so file arguments are sent as absolute paths.
+priv fn absolute_paths(request: pasto.protocol.Request) -> pasto.protocol.Request needs { std.sys.Env } {
+    let r = request.clone()
+    if r.image_path is .Some(path) { r.image_path = .Some(absolute(path)) }
+    if r.file_paths is .Some(paths) { r.file_paths = .Some([ absolute(p) for p in paths ]) }
+    r
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Env } {
+    let full = expand_home(path)
+    if full.starts_with("/") { return full }
+    let here = std.sys.Env.var("PWD") ?? ""
+    if here.starts_with("/") { std.path.normalize(std.path.join(here, full)) } else { full }
+}
+
+/// Everything on standard input as text, or `None` at a terminal, when it's empty or not UTF-8.
+pub fn stdin_text() -> Option<str> needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(0) { return .None }
+    let all = std.bytes.Bytes.new()
+    let ended = try {
+        while std.sys.Stdio.read_in(mut all)? > 0 { if all.len() > pasto.server.MAX_LINE { break } }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ended || all.is_empty() { return .None }
+    (try all.to_str()).ok()
+}

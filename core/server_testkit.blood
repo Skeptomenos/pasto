@@ -1,0 +1,16 @@
+/// Socket tests need short paths, because a socket path holds only about 100 bytes and the usual
+/// temporary directory on macOS uses half of them.
+namespace pasto.server_testkit
+
+/// A new private directory beside `PASTO_SOCKET_PATH`, which test runs set, or else in `/tmp`.
+pub fn short_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let chosen = std.sys.Env.var_non_empty("PASTO_SOCKET_PATH") ?? "/tmp/pasto.sock"
+    let parent = std.path.parent(chosen) ?? "/tmp"
+    let random = std.sys.Random.bytes(4) ?? []
+    let dir = std.path.join(parent, "t${std.enc.hex_str(random)}")
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    dir
+}
+
+/// Removes a directory made by `short_dir`.
+pub fn remove_dir(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(dir) ?? () }

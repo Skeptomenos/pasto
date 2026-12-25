@@ -37,7 +37,7 @@ pub fn send_line(path: str, line: str) -> str
             if bytes.is_empty() { fail .Failed("Empty reply from the Pasto daemon") }
             bytes.to_str() ?? fail .Failed("Invalid reply from the Pasto daemon")
         },
-        .Err(e) => fail .Failed("Lost the Pasto daemon: ${pasto.cli.reason(e.kind)}"),
+        .Err(e) => fail .Failed("Lost the Pasto daemon: ${e.kind.message()}"),
     }
 }
 
@@ -46,7 +46,7 @@ priv fn connect_error(kind: std.sys.IoKind, path: str) -> ClientError {
         .NotFound | .NotDir => .NoDaemon,
         .Other(code) if code == std.os.ECONNREFUSED => .NoDaemon,
         .Other(code) if code == std.os.ENAMETOOLONG => .Failed("Socket path is too long: $path"),
-        _ => .Failed("Cannot connect to $path: ${pasto.cli.reason(kind)}"),
+        _ => .Failed("Cannot connect to $path: ${kind.message()}"),
     }
 }
 
@@ -102,5 +102,17 @@ priv fn await_ready(mut poll: std.sys.Poller, limit: u64) needs { std.sys.Poll, 
         let now = std.sys.Clock.now()
         if now >= end { fail std.sys.io(.TimedOut, "socket") }
         if std.sys.Poll.wait(mut poll, mut ready, .Some(end - now))? > 0 { break }
+    }
+}
+
+/// Sends requests to the daemon at `path`, and to the backend beneath when there's no daemon. A
+/// daemon that was reached but failed is reported instead: running the request again could do it twice.
+pub layer Backend.Socket(path: str): Backend needs { Backend, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    fn run(request: pasto.protocol.Request) -> pasto.protocol.Response {
+        match try send(path, request) {
+            .Ok(response) => response.clone(),
+            .Err(.NoDaemon) => Backend.run(request),
+            .Err(.Failed(message)) => failure(message),
+        }
     }
 }

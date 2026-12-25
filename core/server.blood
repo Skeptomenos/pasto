@@ -30,6 +30,9 @@ const MAX_CLIENTS: u64 = 256
 /// How far behind a subscriber may fall before it's dropped. Events are tiny.
 const MAX_BACKLOG: u64 = 65_536
 
+/// 127.0.0.1.
+const LOOPBACK: u32 = 2_130_706_433
+
 const SOCKET_TOKEN: u64 = 1
 const HTTP_TOKEN: u64 = 2
 const SIGNAL_TOKEN: u64 = 3
@@ -100,6 +103,7 @@ pub fn Server.add_http(mut s: Server, endpoint: pasto.mcp.Endpoint) needs { std.
     s.drop_http()
     let host = if endpoint.host == "localhost" { "127.0.0.1" } else if endpoint.host == "*" { "0.0.0.0" } else { endpoint.host.clone() }
     let ip = try { std.sys.Ipv4Addr.parse(host)? } catch { std.Malformed { .. } => fail std.sys.io(.Invalid, "Invalid IPv4 bind address '$host'") }
+    if endpoint.port != 0 && port_answers(endpoint.port) { fail std.sys.io_of(std.os.EADDRINUSE, "port ${endpoint.port}") }
     let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, endpoint.port), std.sys.ListenOptions {})?
     let raw = std.os.into_raw(move listener)
     s.http = .Some(raw)
@@ -110,6 +114,19 @@ pub fn Server.add_http(mut s: Server, endpoint: pasto.mcp.Endpoint) needs { std.
             s.drop_http()
             fail e.clone()
         },
+    }
+}
+
+/// Whether something already serves `port` on this machine. macOS lets a second program listen on
+/// 127.0.0.1 while another listens on every address, which would quietly take its clients.
+priv fn port_answers(port: u16) -> bool needs { std.sys.Net } {
+    let limit = std.os.Timespec { sec: 0, nsec: 250_000_000 }
+    match try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(LOOPBACK), port), .Some(limit)) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        },
+        .Err(_) => false,
     }
 }
 
@@ -144,8 +161,18 @@ priv fn Server.apply_settings(mut s: Server, now: pasto.protocol.Settings) needs
     let want = pasto.mcp.Endpoint { host: if now.mcp_http_allow_remote ?? false { "0.0.0.0" } else { "127.0.0.1" }, port }
     if s.http.is_some() && s.endpoint == want { return }
     try { s.add_http(want)? } catch {
-        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("pasto: MCP over HTTP is off: port $port: ${pasto.cli.reason(kind)}"),
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln(http_off(port, kind)),
     }
+}
+
+/// Why MCP isn't served, for the daemon's log.
+priv fn http_off(port: u16, kind: std.sys.IoKind) -> str {
+    let why = if kind is .Other(code) && code == std.os.EADDRINUSE {
+        "another program, perhaps another Pasto, already uses port $port"
+    } else {
+        "port $port: ${kind.message()}"
+    }
+    "pasto: MCP over HTTP is off: $why. Everything else works; choose another port in Settings to turn it on."
 }
 
 /// Where MCP is served, when it is.

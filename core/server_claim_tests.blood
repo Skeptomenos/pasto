@@ -1,0 +1,71 @@
+namespace pasto.server_claim_tests
+
+priv bundle Live = { std.sys.Net.Live, std.sys.Unix.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live }
+
+test "the socket is private, and goes away with its claim" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "r/s")
+        let (hold, fd) = pasto.server.claim(path)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert std.sys.Fs.lstat(path)?.mode.to_u32() & 0o777 == 0o600
+        assert std.sys.Fs.lstat(std.path.join(dir, "r"))?.mode.to_u32() & 0o777 == 0o700
+        hold.release()
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "a second daemon is refused, and a crashed one is replaced" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "p.sock")
+        let (hold, fd) = pasto.server.claim(path)?
+        match try pasto.server.claim(path) {
+            .Ok((other, extra)) => {
+                std.sys.Net.close_quiet(move extra)
+                other.release()
+                assert false
+            },
+            .Err(e) => { assert e.message == "Pasto is already running on $path" },
+        }
+        std.sys.Net.close(move fd)?
+        hold.release()
+        let left = std.sys.Unix.listen(path, 4)?
+        std.sys.Net.close(move left)?
+        assert std.sys.Fs.exists(path)?
+        let (again, fresh) = pasto.server.claim(path)?
+        std.sys.Net.close(move fresh)?
+        again.release()
+    }
+}
+
+/// The error from claiming `path`, or "" when it worked.
+priv fn refused(path: str) -> str needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    match try pasto.server.claim(path) {
+        .Ok((hold, fd)) => {
+            std.sys.Net.close_quiet(move fd)
+            hold.release()
+            ""
+        },
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "another program's live socket, and other files, are left alone" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "p.sock")
+        let live = std.sys.Unix.listen(path, 4)?
+        defer std.sys.Net.close_quiet(move live)
+        assert refused(path).contains("$path") && refused(path) != "Pasto is already running on $path"
+        assert std.sys.Fs.exists(path)?
+        let file = std.path.join(dir, "notes.txt")
+        std.sys.write_text(file, "keep")?
+        assert refused(file) == "$file exists and isn't a socket, so it was left alone"
+        assert std.sys.Fs.read_text(file)? == "keep"
+        assert refused(std.path.join(dir, "x".repeat(200))).starts_with("The socket path is too long")
+    }
+}
