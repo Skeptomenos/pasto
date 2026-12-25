@@ -1,0 +1,12 @@
+{"events": [
+  {"t": 0.4, "type": "key", "name": "Right"},
+  {"t": 0.6, "type": "type", "text": " "},
+  {"t": 1.2, "type": "key", "name": "Escape"},
+  {"t": 1.6, "type": "wheel", "x": 700, "y": 750, "dy": -240, "notch": true, "precise": false},
+  {"t": 2.2, "type": "wheel", "x": 700, "y": 750, "dy": 400, "notch": true, "precise": false},
+  {"t": 2.8, "type": "drag", "x": 600, "y": 780, "dx": 330, "dy": -168, "dur": 0.6},
+  {"t": 3.8, "type": "drag", "key": "resize", "dy": -140, "dur": 0.4},
+  {"t": 4.6, "type": "key", "name": "f", "cmd": true},
+  {"t": 4.8, "type": "type", "text": "meeting"},
+  {"t": 5.8, "type": "key", "name": "Enter"}
+]}
