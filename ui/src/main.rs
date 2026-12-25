@@ -14,6 +14,8 @@ mod link;
 mod model;
 mod pictures;
 mod platform;
+#[cfg(test)]
+mod real_daemon_tests;
 mod settings;
 mod shell;
 mod stack;
