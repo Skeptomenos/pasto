@@ -8,7 +8,6 @@ use crate::wire::{Event, Item, Pinboard, Request, Response, Settings, Stack, Sta
 
 /// Friday 3 July 2026, 09:41 UTC: "now" in every scene.
 pub const NOW: i64 = 1_783_071_660;
-const NOW_ISO: &str = "2026-07-03T09:41:00Z";
 
 static PHOTO: &[u8] = include_bytes!("../assets/sample/photo.png");
 static MAP: &[u8] = include_bytes!("../assets/sample/map.png");
@@ -26,6 +25,8 @@ pub struct Fake {
     pub boards: Vec<Pinboard>,
     pub stack: Vec<Item>,
     pub stack_active: bool,
+    /// macOS lets the daemon press Cmd+V.
+    pub trusted: bool,
     popped: Vec<Item>,
     pub settings: Settings,
     pictures: HashMap<String, &'static [u8]>,
@@ -179,7 +180,14 @@ impl Fake {
             character_count: text.chars().count() as i64,
             total_size_bytes: text.len() as i64,
             source_app_name: Some(app.into()),
-            formats: Some(vec![if has_text { "TXT" } else { "PNG" }.into()]),
+            formats: Some(vec![
+                match kind {
+                    "image" => "PNG",
+                    "file" => "FILE",
+                    _ => "TXT",
+                }
+                .into(),
+            ]),
             ..Item::default()
         });
         self.items.last_mut().unwrap()
@@ -258,6 +266,7 @@ impl Fake {
             "status" => Response {
                 status: Some(Status {
                     app_running: true,
+                    accessibility_trusted: self.trusted,
                     item_count: self.items.len() as i64,
                     pinned_count: self.items.iter().filter(|i| i.is_pinned).count() as i64,
                     pinboard_count: self.boards.len() as i64,
@@ -463,7 +472,6 @@ impl Fake {
             }
             "stackStop" => {
                 self.stack_active = false;
-                self.stack.clear();
                 "Stopped Paste Stack"
             }
             other => return Err(format!("Unknown command '{other}'")),
@@ -478,7 +486,8 @@ mod tests {
 
     #[test]
     fn now_matches_its_iso_form() {
-        assert_eq!(codec::iso8601(NOW), NOW_ISO);
-        assert_eq!(codec::parse_iso8601(NOW_ISO), Some(NOW));
+        const ISO: &str = "2026-07-03T09:41:00Z";
+        assert_eq!(codec::iso8601(NOW), ISO);
+        assert_eq!(codec::parse_iso8601(ISO), Some(NOW));
     }
 }

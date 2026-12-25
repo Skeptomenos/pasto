@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use rune_json::Value;
@@ -30,14 +30,6 @@ impl std::fmt::Display for Failure {
             Self::Refused(reason) => f.write_str(reason),
         }
     }
-}
-
-pub fn socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("PASTO_SOCKET_PATH").filter(|p| !p.is_empty()) {
-        return path.into();
-    }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/nonexistent".into());
-    Path::new(&runtime).join("pasto/pasto.sock")
 }
 
 /// Sends one command and waits for its reply.
@@ -147,6 +139,7 @@ fn event(line: &str) -> Line {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::sync::mpsc;
 
     use super::*;

@@ -76,7 +76,8 @@ pub fn call<S: Linked>(
     match state.link() {
         Link::Cut => done(state, Err(Failure::Offline), tx),
         Link::Live { commands, pictures } => {
-            let queue = if request.command == "thumbnail" { pictures } else { commands };
+            let picture = request.command == "thumbnail" || request.include_raw_data == Some(true);
+            let queue = if picture { pictures } else { commands };
             queue.send((request, Box::new(done))).ok();
         }
         #[cfg(any(test, debug_assertions))]
