@@ -2,7 +2,7 @@
 
 use rune::Tx;
 
-use super::{Link, Menu, Platform, StackPanel};
+use super::{Link, Menu, StackPanel};
 use crate::client::Signal;
 use crate::fake::Fake;
 use crate::link::{Linked, call};
@@ -27,7 +27,6 @@ pub const ALL: &[Scene] = &[
     }),
     ("stack-more-mac", |s| {
         fill(s, &[1, 2, 4]);
-        s.platform = Platform::Mac;
         s.menu = Some(Menu::More);
     }),
 ];

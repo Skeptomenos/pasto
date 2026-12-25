@@ -16,7 +16,6 @@ use crate::icons;
 use crate::link::{Link, Linked, Reply, call};
 use crate::model::Kind;
 use crate::pictures::{self, HasPictures, Pictures};
-use crate::platform::Platform;
 use crate::shell::Shell;
 use crate::theme::{self, BLUE, GREEN, Theme, hex};
 use crate::wire::{Event, Item, Request, Settings, Stack};
@@ -42,7 +41,6 @@ enum Menu {
 
 pub struct StackPanel {
     link: Link<Self>,
-    pub platform: Platform,
     pub shell: Option<Shell>,
     pub open: bool,
     pub stack: Stack,
@@ -88,7 +86,6 @@ impl StackPanel {
     pub fn new(link: Link<Self>) -> Self {
         Self {
             link,
-            platform: Platform::HERE,
             shell: None,
             open: false,
             stack: Stack::default(),
