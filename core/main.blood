@@ -3,7 +3,7 @@ namespace pasto
 
 /// What the operating system provides.
 priv bundle System = {
-    std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemEnv,
+    std.sys.Net.Live, std.sys.Dns.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemEnv,
     std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.SystemProcess,
 }
 

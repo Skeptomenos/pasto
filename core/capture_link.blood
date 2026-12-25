@@ -4,6 +4,7 @@ namespace pasto.capture
 const MAX_PAGE: u64 = 1_048_576
 const MAX_PICTURE: u64 = 10_485_760
 const SECONDS: u64 = 8
+const MAX_REDIRECTS: u64 = 5
 
 /// What was found out about an item. Anything that couldn't be had is left out.
 pub struct Found {
@@ -17,11 +18,11 @@ pub struct Found {
 pub fn Found.is_empty(f: Found) -> bool { f.text.is_none() && f.title.is_none() && f.picture.is_none() }
 
 /// Looks up `url`, or reads the words in `picture` when there's no `url`.
-pub fn find_out(url: str, picture: [u8]) -> Found needs { pasto.platform.Reader, pasto.platform.linux.Toolbox, std.sys.Process } {
+pub fn find_out(url: str, picture: [u8]) -> Found needs { pasto.platform.Reader, pasto.platform.linux.Toolbox, std.sys.Process, std.sys.Dns } {
     if url.is_empty() { Found { text: pasto.platform.Reader.recognize(picture) } } else { look_up(url) }
 }
 
-priv fn look_up(url: str) -> Found needs { pasto.platform.linux.Toolbox, std.sys.Process } {
+priv fn look_up(url: str) -> Found needs { pasto.platform.linux.Toolbox, std.sys.Process, std.sys.Dns } {
     let link = Found {}
     let .Some(page) = fetch(url, MAX_PAGE) else { return link }
     let html = std.text.from_utf8_lossy(page)
@@ -32,29 +33,67 @@ priv fn look_up(url: str) -> Found needs { pasto.platform.linux.Toolbox, std.sys
     link
 }
 
-/// The start of what `url` answers. Its address goes over standard input, because every user of the
+/// The start of what `url` answers, or what it redirects to. Web pages choose their redirects and
+/// pictures, so every address is checked: Pasto never calls this computer or the local network.
+priv fn fetch(url: str, limit: u64) -> Option<Vec<u8>> needs { pasto.platform.linux.Toolbox, std.sys.Process, std.sys.Dns } {
+    let next = url.clone()
+    for _ in 0..MAX_REDIRECTS + 1 {
+        let .Ok(at) = try std.url.parse(next) else { return .None }
+        if at.scheme != "http" && at.scheme != "https" { return .None }
+        let addresses = public_addresses(at.host)
+        if addresses.is_empty() { return .None }
+        let said = pasto.platform.linux.run("curl", ["-q", "--globoff", "--config", "-"], std.bytes.of_str(curl_config(at, addresses)), limit, SECONDS + 2)?
+        if !said.ok { return .None }
+        // What was cut has no redirect at its end, but a redirect doesn't have that much to say.
+        if said.cut { return if limit == MAX_PICTURE { .None } else { .Some(said.out) } }
+        let (len, redirect) = body_and_redirect(said.out)
+        if redirect.is_empty() { return if len == 0 { .None } else { .Some(said.out[0..len].to_vec()) } }
+        next = redirect
+    }
+    .None
+}
+
+/// The addresses of `host` that are on the public internet.
+pub fn public_addresses(host: str) -> Vec<str> needs { std.sys.Dns } {
+    let bare = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+    let all: Vec<str> = if http.parse_ip(bare).is_some() { [bare] } else { std.sys.Dns.resolve(bare) ?? [] }
+    let public: Vec<str> = []
+    for a in all { if http.parse_ip(a).is_some() && !http.is_private(a) { public.push(a.clone()) } }
+    public
+}
+
+/// What to ask of curl, as a config file. That goes over standard input, because every user of the
 /// machine can see a program's arguments. `-q` ignores the user's own curl settings.
-priv fn fetch(url: str, limit: u64) -> Option<Vec<u8>> needs { pasto.platform.linux.Toolbox, std.sys.Process } {
-    let lower = url.lower()
-    if !lower.starts_with("http://") && !lower.starts_with("https://") { return .None }
-    for i in 0..url.len() { if url.byte(i) < 0x21 || url.byte(i) == 0x7F { return .None } }
-    let quoted = url.replace("\\", "\\\\").replace("\"", "\\\"")
-    let config = """
+///
+/// Whatever curl takes the host to be, `connect-to` sends it to a made-up name, and `resolve` gives
+/// that name the checked `addresses`. So it can't look the host up again and get other ones.
+pub fn curl_config(at: std.url.Url, addresses: [str]) -> str {
+    let port = at.port ?? if at.scheme == "https" { 443 } else { 80 }
+    let quoted = at.href().replace("\\", "\\\\").replace("\"", "\\\"")
+    let hosts: Vec<str> = []
+    for a in addresses { hosts.push(if a.contains(":") { "[$a]" } else { a.clone() }) }
+    """
         url = "$quoted"
+        connect-to = "::checked.invalid:$port"
+        resolve = "checked.invalid:$port:${std.text.join(hosts, ",")}"
+        noproxy = "*"
         silent
         fail
-        location
         compressed
-        max-redirs = 5
         max-time = $SECONDS
         proto = "=http,https"
-        proto-redir = "=http,https"
         user-agent = "Mozilla/5.0 (compatible; LinkPreview/1.0)"
+        write-out = "\\n%{redirect_url}"
 
         """
-    let said = pasto.platform.linux.run("curl", ["-q", "--globoff", "--config", "-"], std.bytes.of_str(config), limit, SECONDS + 2)?
-    if !said.ok || said.out.is_empty() { return .None }
-    if said.cut && limit == MAX_PICTURE { .None } else { .Some(said.out) }
+}
+
+/// Where the body ends in what curl wrote, and the address on the line that `write-out` added.
+pub fn body_and_redirect(out: [u8]) -> (u64, str) {
+    let end = out.len()
+    while end > 0 && out[end - 1] != '\n' { end -= 1 }
+    if end == 0 { return (0, "") }
+    (end - 1, std.text.from_utf8_lossy(out[end..]))
 }
 
 /// What the page calls itself when it's shared, or else its `<title>`.

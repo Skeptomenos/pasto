@@ -18,7 +18,7 @@ priv layer NoCapture: pasto.platform.Capture {
 priv layer Direct(store_path: str, socket: str, home: str): pasto.server.Backend
     needs {
         pasto.Clipboard, pasto.platform.Typist, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox,
-        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Dns,
     }
 {
     fn run(request: pasto.protocol.Request) -> pasto.protocol.Response { run_direct(store_path, socket, home, request) }
@@ -27,7 +27,7 @@ priv layer Direct(store_path: str, socket: str, home: str): pasto.server.Backend
 priv fn run_direct(store_path: str, socket: str, home: str, request: pasto.protocol.Request) -> pasto.protocol.Response
     needs {
         pasto.Clipboard, pasto.platform.Typist, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox,
-        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Dns,
     }
 {
     try {
@@ -46,7 +46,7 @@ priv fn run_direct(store_path: str, socket: str, home: str, request: pasto.proto
 }
 
 /// Looks up links and reads pictures at once, as no daemon will do it later. What fails is left out.
-priv fn look_up_wanted(mut state: pasto.commands.State) needs { sql.Db, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox, std.sys.Process } {
+priv fn look_up_wanted(mut state: pasto.commands.State) needs { sql.Db, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox, std.sys.Process, std.sys.Dns } {
     for w in state.take_wanted() {
         let .Ok(picture) = try pasto.ingest.image_for_ocr(w.id) else { continue }
         let url = w.url ?? ""
@@ -81,7 +81,7 @@ pub fn run() -> u8
     needs {
         pasto.Clipboard, pasto.platform.Typist, pasto.platform.Reader, pasto.platform.Chime, pasto.Images,
         pasto.platform.linux.Toolbox, pasto.capture.OwnWrites, pasto.platform.mac.System,
-        std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random,
+        std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random,
         std.sys.Stdio, std.sys.Process,
     }
 {
