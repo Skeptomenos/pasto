@@ -1,6 +1,6 @@
 # Pasto rewrite contract (Blood + Rune)
 
-Target: Linux/Wayland first. The Swift app under `PestoClipboard/` is the behavioural
+Targets: Linux/Wayland and macOS 15+ on Apple Silicon, from the same code. The Swift app under `PestoClipboard/` is the behavioural
 reference and is not modified.
 
 | Part | Path | Language | Owns |
@@ -12,8 +12,14 @@ reference and is not modified.
 
 ## Paths
 
-- Store: `$PASTO_STORE_PATH`, else `${XDG_DATA_HOME:-~/.local/share}/pasto/pasto.sqlite`
-- Socket: `$PASTO_SOCKET_PATH`, else `$XDG_RUNTIME_DIR/pasto/pasto.sock` (mode 0600, parent 0700)
+- Store: `$PASTO_STORE_PATH`, else
+  - Linux: `${XDG_DATA_HOME:-~/.local/share}/pasto/pasto.sqlite`
+  - macOS: `~/Library/Application Support/Pasto/history.sqlite`. Never `pasto.sqlite`: on a
+    case-insensitive volume that is the Swift app's Core Data store, `Pasto.sqlite`.
+- Socket: `$PASTO_SOCKET_PATH`, else (mode 0600, parent 0700)
+  - Linux: `$XDG_RUNTIME_DIR/pasto/pasto.sock`
+  - macOS: `~/Library/Application Support/Pasto/pasto.sock`, as in the Swift app. Refuse to start
+    with a clear message if the Swift app is already listening there.
 - Tests always set both variables to a temporary directory. Never touch the real clipboard in tests.
 
 ## Wire format
@@ -44,15 +50,23 @@ clear error when no UI is subscribed.
 Items also carry `sourceAppColorHex` (optional). `settings` uses the key names, defaults and
 clamps in `SettingsManager.swift` and `Constants.swift`.
 
-## Linux platform mapping
+## Platform mapping
 
-| macOS | Linux |
-| --- | --- |
-| NSPasteboard polling | `wl-paste --watch`; read with `wl-paste`, write with `wl-copy` |
-| Concealed pasteboard types | `x-kde-passwordManagerHint` = `secret` |
-| Frontmost app | `hyprctl activewindow -j`; absent when unavailable |
-| Simulated Cmd+V | `wtype`, 150 ms after the drawer closes |
-| Vision OCR | `tesseract` when installed |
+| Need | macOS (Blood, `objc` package) | Linux |
+| --- | --- | --- |
+| Watch and read clipboard | `NSPasteboard` change count, every 0.5 s | `wl-paste --watch`, `wl-paste` |
+| Write clipboard | `NSPasteboard` with the Pasto marker type | `wl-copy` |
+| Skip passwords | concealed types, as in `ClipboardMonitor.swift` | `x-kde-passwordManagerHint` = `secret` |
+| Frontmost app | `NSWorkspace` | `hyprctl activewindow -j`; absent when unavailable |
+| Paste keystroke | `CGEvent` Cmd+V, needs Accessibility permission | `wtype`, 150 ms after the drawer closes |
+| OCR | Vision | `tesseract` when installed |
+| Drawer | Rune non-activating `NSPanel` | Rune `wlr-layer-shell` |
+| Open shortcut | Rune global shortcut, Shift+Cmd+V | Hyprland bind running `pasto open` |
+| Primary modifier | Cmd | Ctrl |
+
+macOS code lives in files of its own, selected per target, so neither platform links the other's
+libraries. On macOS, `pasto import-legacy` copies history from the Swift app's `Pasto.sqlite`,
+opened read-only and never modified.
 
 Commands are run with argument lists, never through a shell. Clipboard content goes over stdin,
 never in arguments. All platform calls sit behind Blood services so tests can replace them.
@@ -62,3 +76,6 @@ never in arguments. All platform calls sit behind Blood services so tests can re
 - Blood: `blood check && blood lint && blood test`
 - Rune: `cargo clippy --all-targets -- -D warnings && cargo test`, plus headless `--snap` renders
 - Source `~/.local/opt/pasto-env.sh` first. Run one heavy build at a time.
+- macOS from Linux: `blood build pasto.main --target macos-arm64 --emit ir` and
+  `cargo check --target aarch64-apple-darwin`. These only prove it compiles. Anything not run on a
+  real Mac is reported as untested.
