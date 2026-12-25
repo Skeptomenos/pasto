@@ -1,0 +1,37 @@
+namespace pasto.services_tests
+
+test "the memory desktop records writes, pastes and drawer calls in order" {
+    provide { pasto.Desktop.Memory } {
+        pasto.Clipboard.write([pasto.Format { mime: "text/plain", data: std.bytes.of_str("hi") }])?
+        pasto.Drawer.close()
+        pasto.Paste.send(.Some("Files"))?
+        let log = pasto.DesktopControl.log()
+        assert log.calls == ["clipboard", "close", "paste"]
+        assert log.pastes == [.Some("Files")]
+        assert pasto.DesktopControl.clipboard_text("text/plain") == .Some("hi")
+        assert pasto.DesktopControl.clipboard_text("text/html").is_none()
+    }
+}
+
+test "the memory desktop can lose its UI, its paste tool and its clipboard" {
+    provide { pasto.Desktop.Memory } {
+        assert pasto.Drawer.open()
+        pasto.DesktopControl.set_ui_connected(false)
+        assert !pasto.Drawer.open()
+        pasto.DesktopControl.set_paste_available(false)
+        assert !pasto.Paste.available()
+        pasto.DesktopControl.set_failure(.Some("no display"))
+        let r = try pasto.Clipboard.write([])
+        assert r is .Err(_)
+        assert pasto.DesktopControl.log().clipboard_writes == 0
+    }
+}
+
+test "finding an app prefers an exact name over one that contains it" {
+    provide { pasto.Desktop.Memory } {
+        pasto.DesktopControl.set_apps(["Firefox Nightly", "firefox"])
+        assert pasto.Paste.find_app("FIREFOX") == .Some("firefox")
+        assert pasto.Paste.find_app("night") == .Some("Firefox Nightly")
+        assert pasto.Paste.find_app("ghostty").is_none()
+    }
+}
