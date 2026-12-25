@@ -1,0 +1,106 @@
+/// The client end of the socket: one request, one reply.
+namespace pasto.server
+
+/// The longest line either side accepts.
+pub const MAX_LINE: u64 = 33_554_432
+const SEND_TIMEOUT: u64 = 3_000_000_000
+const REPLY_TIMEOUT: u64 = 8_000_000_000
+
+@derive(Eq, Show)
+pub enum ClientError {
+    /// Nothing is listening, so the request can't have run.
+    NoDaemon
+    /// The daemon was reached but didn't answer properly; the request may have run.
+    Failed { message: str }
+}
+
+/// Sends `request` to the daemon at `path` and waits for its reply.
+pub fn send(path: str, request: pasto.protocol.Request) -> pasto.protocol.Response
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError }
+{
+    let reply = send_line(path, std.json.encode<pasto.protocol.Request>(request))?
+    let decoded = try std.json.decode<pasto.protocol.Response>(reply)
+    let .Ok(response) = decoded else { fail .Failed("Invalid reply from the Pasto daemon") }
+    response
+}
+
+/// Sends one line of JSON to the daemon at `path` and returns the line it answers with.
+pub fn send_line(path: str, line: str) -> str
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError }
+{
+    if line.len() > MAX_LINE { fail .Failed("The request is larger than 32 MiB") }
+    let fd = try { std.sys.Unix.connect(path)? } catch { std.sys.IoError { kind, .. } => fail connect_error(kind, path) }
+    defer std.sys.Net.close_quiet(move fd)
+    let exchanged = try exchange(fd, "$line\n")
+    match exchanged {
+        .Ok(bytes) => {
+            if bytes.is_empty() { fail .Failed("Empty reply from the Pasto daemon") }
+            bytes.to_str() ?? fail .Failed("Invalid reply from the Pasto daemon")
+        },
+        .Err(e) => fail .Failed("Lost the Pasto daemon: ${pasto.cli.reason(e.kind)}"),
+    }
+}
+
+priv fn connect_error(kind: std.sys.IoKind, path: str) -> ClientError {
+    match kind {
+        .NotFound | .NotDir => .NoDaemon,
+        .Other(code) if code == std.os.ECONNREFUSED => .NoDaemon,
+        .Other(code) if code == std.os.ENAMETOOLONG => .Failed("Socket path is too long: $path"),
+        _ => .Failed("Cannot connect to $path: ${pasto.cli.reason(kind)}"),
+    }
+}
+
+/// Writes `text` to `fd` and reads up to the first newline or the end.
+priv fn exchange(fd: std.os.Fd, text: str) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError }
+{
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    let raw = fd.borrow().raw_fd()
+    let token = std.sys.Token { raw: 1 }
+    std.sys.Poll.register(mut poll, raw, token, .of(.Writable))?
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    let sent: u64 = 0
+    while sent < out.len() {
+        await_ready(mut poll, SEND_TIMEOUT)?
+        sent += moved(try std.sys.Net.send_from(fd, out, sent))? ?? 0
+    }
+    std.sys.Poll.modify(mut poll, raw, token, .of(.Readable))?
+    let reply = std.bytes.Bytes.new()
+    loop {
+        await_ready(mut poll, REPLY_TIMEOUT)?
+        let from = reply.len()
+        let got = moved(try std.sys.Net.recv_upto(fd, mut reply, 65_536))?
+        let newline = std.bytes.find_byte(reply, from, reply.len(), '\n')
+        if newline < reply.len() || got == .Some(0) {
+            reply.truncate(newline)
+            break
+        }
+        if reply.len() > 2 * MAX_LINE { fail std.sys.io(.Invalid, "reply") }
+    }
+    reply
+}
+
+/// What a socket call moved, or `None` when it has to be tried again once the socket is ready.
+priv fn moved(result: Result<u64, std.sys.IoError>) -> Option<u64> fails { std.sys.IoError } {
+    match result {
+        .Ok(n) => .Some(n),
+        .Err(e) => {
+            if !(e.kind is .WouldBlock) && !e.is_interrupted() { fail e.clone() }
+            .None
+        },
+    }
+}
+
+/// Waits until the one registered socket is ready, failing `TimedOut` after `limit` nanoseconds.
+priv fn await_ready(mut poll: std.sys.Poller, limit: u64) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let end = std.sys.Clock.now() + limit
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail std.sys.io(.TimedOut, "socket") }
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(end - now))? > 0 { break }
+    }
+}

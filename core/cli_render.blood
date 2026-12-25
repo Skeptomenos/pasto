@@ -133,10 +133,10 @@ pub fn reason(kind: std.sys.IoKind) -> str {
 }
 
 priv fn reason_code(code: i32) -> str {
-    if code == 28 { return "No space left on device" }
-    if code == 98 { return "Address already in use" }
-    if code == 99 { return "Cannot assign requested address" }
-    if code == 111 { return "Connection refused" }
+    if code == std.os.ENOSPC { return "No space left on device" }
+    if code == std.os.EADDRINUSE { return "Address already in use" }
+    if code == std.os.EADDRNOTAVAIL { return "Cannot assign requested address" }
+    if code == std.os.ECONNREFUSED { return "Connection refused" }
     "Input/output error (errno $code)"
 }
 

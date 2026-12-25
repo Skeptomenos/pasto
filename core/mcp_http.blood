@@ -106,9 +106,10 @@ priv enum Chunks {
     Whole { body: std.bytes.Bytes }
 }
 
-/// Joins the chunked body that starts at `from`.
+/// Joins the chunked body that starts at `from`. Nothing is copied until all of it has arrived.
 priv fn dechunk(rx: [u8], from: u64) -> Chunks {
-    let body = std.bytes.Bytes.new()
+    let pieces: Vec<(u64, u64)> = []
+    let total: u64 = 0
     let at = from
     loop {
         let line_end = std.bytes.find_byte(rx, at, rx.len, '\n')
@@ -118,23 +119,31 @@ priv fn dechunk(rx: [u8], from: u64) -> Chunks {
         at = line_end + 1
         if size < 0 { return .Bad }
         let n = size.to_u64()
-        if n == 0 { return trailers(rx, at, move body) }
-        if body.len() + n > MAX_MESSAGE { return .TooBig }
+        if n == 0 { return if ended(rx, at) is .Some(whole) { if whole { join(rx, pieces, total) } else { .More } } else { .Bad } }
+        total += n
+        if total > MAX_MESSAGE { return .TooBig }
         if rx.len - at < n + 2 { return .More }
-        body.push_bytes(rx[at..at + n])
+        pieces.push((at, at + n))
         at += n
         if rx[at] != '\r' || rx[at + 1] != '\n' { return .Bad }
         at += 2
     }
 }
 
-/// Ends a chunked body once the blank line after its trailers has arrived.
-priv fn trailers(rx: [u8], from: u64, move body: std.bytes.Bytes) -> Chunks {
+priv fn join(rx: [u8], pieces: Vec<(u64, u64)>, total: u64) -> Chunks {
+    let body = std.bytes.Bytes.with_capacity(total)
+    for (from, to) in pieces { body.push_bytes(rx[from..to]) }
+    .Whole(move body)
+}
+
+/// Whether the trailers at `from` and the blank line after them have arrived; `None` when they're
+/// too long.
+priv fn ended(rx: [u8], from: u64) -> Option<bool> {
     let at = from
     loop {
         let line_end = std.bytes.find_byte(rx, at, rx.len, '\n')
-        if line_end == rx.len { return if rx.len - from > http.MAX_HEAD { .Bad } else { .More } }
-        if line_end == at || (line_end == at + 1 && rx[at] == '\r') { return .Whole(move body) }
+        if line_end == rx.len { return if rx.len - from > http.MAX_HEAD { .None } else { .Some(false) } }
+        if line_end == at || (line_end == at + 1 && rx[at] == '\r') { return .Some(true) }
         at = line_end + 1
     }
 }

@@ -1,0 +1,182 @@
+/// The sockets are real, in a temporary directory; the store behind them is in memory.
+namespace pasto.server_tests
+
+/// Everything the server needs, with a real network.
+priv bundle Live = { std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed, std.sys.Stdio.Null }
+
+priv struct Peer { fd: i32, got: std.bytes.Bytes }
+
+priv fn join(path: str) -> Peer needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    Peer { fd: std.os.into_raw(move fd), got: std.bytes.Bytes.new() }
+}
+
+priv fn join_http(port: u16) -> Peer needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2_130_706_433), port), .None)?
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    Peer { fd: std.os.into_raw(move fd), got: std.bytes.Bytes.new() }
+}
+
+priv fn Peer.say(p: Peer, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(p.fd)
+    let sent = try std.sys.Net.send(fd, text)
+    let _ = std.os.into_raw(move fd)
+    sent?
+}
+
+/// Reads whatever has arrived. Returns false once the server has closed.
+priv fn Peer.read(mut p: Peer) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(p.fd)
+    let n = try std.sys.Net.recv_upto(fd, mut p.got, 65_536)
+    let _ = std.os.into_raw(move fd)
+    match n {
+        .Ok(got) => got > 0,
+        .Err(e) => e.kind is .WouldBlock,
+    }
+}
+
+priv fn Peer.text(p: Peer) -> str { p.got.to_str() ?? "(not text)" }
+
+priv fn Peer.leave(p: Peer) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(p.fd)) }
+
+/// Runs the server until `p` has read everything the server had for it and the server closed.
+priv fn finish(mut s: pasto.server.Server, mut p: Peer) -> str
+    needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, pasto.server.Backend, pasto.server.Hub, pasto.server.Chores }
+    fails { std.sys.IoError }
+{
+    for _ in 0..400 {
+        s.step(5_000_000)?
+        if !p.read() { break }
+    }
+    p.leave()
+    p.text()
+}
+
+/// Lets the server run for a moment.
+priv fn settle(mut s: pasto.server.Server)
+    needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, pasto.server.Backend, pasto.server.Hub, pasto.server.Chores }
+    fails { std.sys.IoError }
+{
+    for _ in 0..5 { s.step(2_000_000)? }
+}
+
+test "a request gets one line back and the connection closes" {
+    provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
+        let dir = std.r#test.TempDir.with_prefix("pasto")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "p.sock")
+        let s = pasto.server.Server.new()?
+        defer s.close()
+        s.add_socket(std.sys.Unix.listen_with_mode(path, 16, 0o600)?)?
+        let p = join(path)?
+        p.say("{\"command\":\"addText\",\"text\":\"hi\"}\n")?
+        let reply = std.json.decode<pasto.protocol.Response>(finish(mut s, mut p)?.trim())?
+        assert reply.ok && reply.message == .Some("Added")
+        let bad = join(path)?
+        bad.say("nope\n")?
+        assert finish(mut s, mut bad)?.contains("Malformed IPC request")
+        let unended = join(path)?
+        unended.say("{\"command\":\"status\"}")?
+        settle(mut s)?
+        assert unended.read() && unended.got.is_empty()
+        unended.leave()
+    }
+}
+
+test "a stuck client doesn't hold up the next one" {
+    provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
+        let dir = std.r#test.TempDir.with_prefix("pasto")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "p.sock")
+        let s = pasto.server.Server.new()?
+        defer s.close()
+        s.add_socket(std.sys.Unix.listen_with_mode(path, 16, 0o600)?)?
+        let stuck = join(path)?
+        stuck.say("{\"command\":")?
+        settle(mut s)?
+        let p = join(path)?
+        p.say("{\"command\":\"status\"}\n")?
+        assert finish(mut s, mut p)?.contains("\"ok\":true")
+        stuck.leave()
+    }
+}
+
+test "subscribers hear about changes, and the drawer needs one" {
+    provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
+        let dir = std.r#test.TempDir.with_prefix("pasto")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "p.sock")
+        let s = pasto.server.Server.new()?
+        defer s.close()
+        s.add_socket(std.sys.Unix.listen_with_mode(path, 16, 0o600)?)?
+        assert !pasto.Drawer.open()
+        let ui = join(path)?
+        ui.say("{\"command\":\"subscribe\"}\n")?
+        settle(mut s)?
+        assert pasto.Drawer.open()
+        let p = join(path)?
+        p.say("{\"command\":\"addText\",\"text\":\"hi\"}\n")?
+        let _ = finish(mut s, mut p)?
+        let quiet = join(path)?
+        quiet.say("{\"command\":\"list\"}\n")?
+        let _ = finish(mut s, mut quiet)?
+        assert ui.read()
+        assert ui.text() == "{\"event\":\"openDrawer\"}\n{\"event\":\"itemsChanged\"}\n"
+        ui.leave()
+        settle(mut s)?
+        assert !pasto.Drawer.open()
+    }
+}
+
+test "MCP over HTTP, with its URL in the status" {
+    provide { Live, pasto.server.Backend.Memory, pasto.server.Hub.Live, pasto.server.Chores.Idle } {
+        let s = pasto.server.Server.new()?
+        defer s.close()
+        s.add_http(pasto.mcp.Endpoint { host: "127.0.0.1", port: 0 })?
+        assert s.http_port() > 0
+        assert s.mcp_url() == .Some("http://127.0.0.1:${s.http_port()}/mcp")
+        let p = join_http(s.http_port())?
+        p.say("POST /mcp HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 40\r\n\r\n")?
+        settle(mut s)?
+        p.say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")?
+        let reply = finish(mut s, mut p)?
+        assert reply.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") && reply.ends_with("\"id\":1}")
+    }
+}
+
+test "a bad bind address is refused" {
+    provide { Live } {
+        let s = pasto.server.Server.new()?
+        defer s.close()
+        let r = try s.add_http(pasto.mcp.Endpoint { host: "example.com", port: 0 })
+        assert r.is_err() && s.mcp_url().is_none()
+    }
+}
+
+test "the client reports a missing daemon apart from a broken one" {
+    provide { Live } {
+        let dir = std.r#test.TempDir.with_prefix("pasto")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "p.sock")
+        assert (try pasto.server.send(path, pasto.cli.request("status"))) == .Err(.NoDaemon)
+        let l = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+        std.sys.Net.close(move l)?
+        assert (try pasto.server.send(path, pasto.cli.request("status"))) == .Err(.NoDaemon)
+        let long = std.path.join(dir.path(), "x".repeat(200))
+        assert (try pasto.server.send(long, pasto.cli.request("status"))) is .Err(.Failed(_))
+    }
+}
+
+test "socket paths" {
+    let vars: Vec<(str, str)> = [("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1")]
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+        assert pasto.server.socket_path_on(.Linux) == "/run/user/1/pasto/pasto.sock"
+        assert pasto.server.socket_path_on(.MacOs) == "/h/Library/Application Support/Pasto/pasto.sock"
+        assert pasto.server.socket_path(.Some("~/x.sock")) == "/h/x.sock"
+    }
+    let forced: Vec<(str, str)> = [("PASTO_SOCKET_PATH", "/t/p.sock")]
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(forced)?) } {
+        assert pasto.server.socket_path_on(.Linux) == "/t/p.sock" && pasto.server.socket_path_on(.MacOs) == "/t/p.sock"
+    }
+}

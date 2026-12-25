@@ -1,0 +1,459 @@
+/// The daemon's sockets: the Pasto socket and MCP over HTTP, on one thread. Every connection is
+/// non-blocking and has a deadline, so a slow or stuck client only holds up itself, and requests
+/// still run one at a time.
+namespace pasto.server
+
+/// Work the daemon does besides answering clients.
+pub service Chores {
+    /// Does whatever is due and returns how many nanoseconds may pass before the next call.
+    fn run_due() -> u64;
+    /// Answers a request that only Pasto's own helper processes send, or `None` when `command`
+    /// isn't one of those.
+    fn internal(command: str, line: str) -> Option<pasto.protocol.Response>;
+}
+
+const HOUR: u64 = 3_600_000_000_000
+
+/// No chores.
+pub layer Chores.Idle: Chores {
+    fn run_due() -> u64 { HOUR }
+    fn internal(_command: str, _line: str) -> Option<pasto.protocol.Response> { .None }
+}
+
+/// How long a client may go without sending or taking a byte.
+const SOCKET_IDLE: u64 = 5_000_000_000
+const HTTP_IDLE: u64 = 10_000_000_000
+const LINGER: u64 = 1_000_000_000
+const FOREVER: u64 = 18_446_744_073_709_551_615
+const READ_SIZE: u64 = 65_536
+const MAX_CLIENTS: u64 = 256
+/// How far behind a subscriber may fall before it's dropped. Events are tiny.
+const MAX_BACKLOG: u64 = 65_536
+
+const SOCKET_TOKEN: u64 = 1
+const HTTP_TOKEN: u64 = 2
+const SIGNAL_TOKEN: u64 = 3
+const FIRST_CLIENT: u64 = 16
+
+@derive(Eq, Copy)
+priv enum Phase {
+    /// Waiting for a whole request.
+    Reading
+    /// Sending the reply, then closing.
+    Replying
+    /// Sending a reply the client may not expect yet, then reading what it still sends, so that
+    /// closing doesn't throw the reply away.
+    Refusing
+    Lingering
+    /// Sending events until the client leaves.
+    Subscribed
+}
+
+priv struct Client {
+    fd: i32,
+    http: bool,
+    phase: Phase,
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    deadline: u64,
+    /// `100 Continue` has been sent.
+    continued: bool,
+}
+
+pub struct Server {
+    priv poll: std.sys.Poller,
+    priv clients: Map<u64, Client>,
+    priv next_id: u64,
+    priv socket: Option<i32>,
+    priv http: Option<i32>,
+    priv endpoint: pasto.mcp.Endpoint,
+    /// Follow the MCP settings, starting and stopping the HTTP listener.
+    priv follows_settings: bool,
+    priv stopping: bool,
+}
+
+/// A server with nothing to listen on yet.
+pub fn Server.new() -> Server needs { std.sys.Poll } fails { std.sys.IoError } {
+    Server {
+        poll: std.sys.Poll.open()?,
+        clients: Map.new(),
+        next_id: FIRST_CLIENT,
+        socket: .None,
+        http: .None,
+        endpoint: pasto.mcp.Endpoint { host: "127.0.0.1", port: pasto.cli.MCP_PORT },
+        follows_settings: false,
+        stopping: false,
+    }
+}
+
+/// Serves the Pasto socket on `listener`, which the server closes when it ends.
+pub fn Server.add_socket(mut s: Server, move listener: std.os.Fd) needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let set = try std.sys.Net.set_nonblocking(listener, true)
+    let raw = std.os.into_raw(move listener)
+    s.socket = .Some(raw)
+    set?
+    std.sys.Poll.register(mut s.poll, raw, std.sys.Token { raw: SOCKET_TOKEN }, .of(.Readable))?
+}
+
+/// Serves MCP on `endpoint`. Port 0 picks a free one.
+pub fn Server.add_http(mut s: Server, endpoint: pasto.mcp.Endpoint) needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    s.drop_http()
+    let host = if endpoint.host == "localhost" { "127.0.0.1" } else if endpoint.host == "*" { "0.0.0.0" } else { endpoint.host.clone() }
+    let ip = try { std.sys.Ipv4Addr.parse(host)? } catch { std.Malformed { .. } => fail std.sys.io(.Invalid, "Invalid IPv4 bind address '$host'") }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, endpoint.port), std.sys.ListenOptions {})?
+    let raw = std.os.into_raw(move listener)
+    s.http = .Some(raw)
+    let ready = try watch_listener(mut s, raw)
+    match ready {
+        .Ok(port) => { s.endpoint = pasto.mcp.Endpoint { host, port } },
+        .Err(e) => {
+            s.drop_http()
+            fail e.clone()
+        },
+    }
+}
+
+priv fn watch_listener(mut s: Server, raw: i32) -> u16 needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let set = try std.sys.Net.set_nonblocking(fd, true)
+    let port = try std.sys.Net.local_port(fd)
+    let _ = std.os.into_raw(move fd)
+    set?
+    std.sys.Poll.register(mut s.poll, raw, std.sys.Token { raw: HTTP_TOKEN }, .of(.Readable))?
+    port?
+}
+
+priv fn Server.drop_http(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
+    if s.http is .Some(raw) { close_raw(mut s.poll, raw) }
+    s.http = .None
+}
+
+/// Starts, moves or stops the MCP listener as the settings ask, now and whenever they change.
+pub fn Server.follow_settings(mut s: Server) needs { std.sys.Poll, std.sys.Net, std.sys.Stdio, Backend } {
+    s.follows_settings = true
+    if Backend.run(pasto.cli.request("settingsGet")).settings is .Some(now) { s.apply_settings(now) }
+}
+
+priv fn Server.apply_settings(mut s: Server, now: pasto.protocol.Settings) needs { std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+    if !s.follows_settings { return }
+    if !(now.mcp_http_server_enabled ?? true) {
+        s.drop_http()
+        return
+    }
+    let port = std.num.clamp<i64>(now.mcp_http_port ?? pasto.cli.MCP_PORT.to_i64(), 1024, 65535).to_u16()
+    let want = pasto.mcp.Endpoint { host: if now.mcp_http_allow_remote ?? false { "0.0.0.0" } else { "127.0.0.1" }, port }
+    if s.http.is_some() && s.endpoint == want { return }
+    try { s.add_http(want)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("pasto: MCP over HTTP is off: port $port: ${pasto.cli.reason(kind)}"),
+    }
+}
+
+/// Where MCP is served, when it is.
+pub fn Server.mcp_url(s: Server) -> Option<str> { if s.http.is_some() { .Some(s.endpoint.url()) } else { .None } }
+
+/// The port MCP is served on.
+pub fn Server.http_port(s: Server) -> u16 { s.endpoint.port }
+
+/// Serves until a signal asks the program to stop.
+pub fn Server.run(mut s: Server)
+    needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Backend, Hub, Chores }
+    fails { std.sys.IoError }
+{
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer std.sys.Signals.close(move signals) ?? ()
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut s.poll, fd, std.sys.Token { raw: SIGNAL_TOKEN }, .of(.Readable))?
+    }
+    while !s.stopping {
+        s.step(HOUR)?
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { s.stopping = true }
+    }
+}
+
+/// Waits up to `limit` nanoseconds for something to do and does it.
+pub fn Server.step(mut s: Server, limit: u64)
+    needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, Backend, Hub, Chores }
+    fails { std.sys.IoError }
+{
+    let wait = std.num.min(limit, std.num.min(Chores.run_due(), s.next_deadline()))
+    s.broadcast()
+    let ready: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut s.poll, mut ready, .Some(wait))?
+    for event in ready {
+        let token = event.token.raw
+        if token == SOCKET_TOKEN || token == HTTP_TOKEN {
+            s.accept_all(token == HTTP_TOKEN)
+        } else if token != SIGNAL_TOKEN {
+            s.on_client(token, event)
+        }
+    }
+    s.drop_late()
+    s.broadcast()
+}
+
+/// Nanoseconds until the first client runs out of time.
+priv fn Server.next_deadline(s: Server) -> u64 needs { std.sys.Clock } {
+    let first = FOREVER
+    for c in s.clients.values_view() { first = std.num.min(first, c.deadline) }
+    let now = std.sys.Clock.now()
+    if first > now { first - now } else { 0 }
+}
+
+priv fn Server.accept_all(mut s: Server, http: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+    let listener = if http { s.http } else { s.socket }
+    let .Some(raw) = listener else { return }
+    while accept_one(raw, http) is .Some(fd) {
+        let id = s.next_id
+        s.next_id += 1
+        let watched = try std.sys.Poll.register(mut s.poll, fd, std.sys.Token { raw: id }, .of(.Readable))
+        if s.clients.len() >= MAX_CLIENTS || watched.is_err() {
+            close_raw(mut s.poll, fd)
+            continue
+        }
+        s.clients.insert(id, Client {
+            fd,
+            http,
+            phase: .Reading,
+            inbox: std.bytes.Bytes.new(),
+            outbox: std.bytes.Bytes.new(),
+            deadline: std.sys.Clock.now() + idle_limit(http),
+            continued: false,
+        })
+    }
+}
+
+priv fn idle_limit(http: bool) -> u64 { if http { HTTP_IDLE } else { SOCKET_IDLE } }
+
+/// The next waiting connection, non-blocking, or `None` when there are no more.
+priv fn accept_one(listener: i32, http: bool) -> Option<i32> needs { std.sys.Net, std.sys.Unix } {
+    let l = std.os.from_raw(listener)
+    let next: Option<i32> = try {
+        let fd = if http { std.sys.Net.accept_nonblocking(l)? } else { std.sys.Unix.accept(l)? }
+        let set = try std.sys.Net.set_nonblocking(fd, true)
+        if set.is_ok() {
+            .Some(std.os.into_raw(move fd))
+        } else {
+            std.sys.Net.close_quiet(move fd)
+            .None
+        }
+    } catch { std.sys.IoError { .. } => .None }
+    let _ = std.os.into_raw(move l)
+    next
+}
+
+priv fn close_raw(mut poll: std.sys.Poller, raw: i32) needs { std.sys.Poll, std.sys.Net } {
+    std.sys.Poll.deregister(mut poll, raw) ?? ()
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}
+
+/// Moves one client on. It's taken out of the map meanwhile and put back if it stays open.
+priv fn Server.on_client(mut s: Server, id: u64, event: std.sys.PollEvent)
+    needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, Backend, Hub, Chores }
+{
+    let .Some(c) = s.clients.remove(id) else { return }
+    let before = c.phase
+    let open = if event.error {
+        false
+    } else if event.writable {
+        flush(mut c)
+    } else {
+        s.on_readable(mut c)
+    }
+    if !open {
+        close_raw(mut s.poll, c.fd)
+    } else {
+        let interest = if c.outbox.is_empty() { std.sys.Interest.of(.Readable) } else { std.sys.Interest.of(.Writable) }
+        std.sys.Poll.modify(mut s.poll, c.fd, std.sys.Token { raw: id }, interest) ?? ()
+        s.clients.insert(id, move c)
+    }
+    if before is .Subscribed || (open && s.is_subscribed(id)) { Hub.set_subscribers(s.subscribers()) }
+}
+
+priv fn Server.is_subscribed(s: Server, id: u64) -> bool {
+    if s.clients.get_view(id) is .Some(c) { c.phase is .Subscribed } else { false }
+}
+
+priv fn Server.subscribers(s: Server) -> u64 {
+    let n: u64 = 0
+    for c in s.clients.values_view() { if c.phase is .Subscribed { n += 1 } }
+    n
+}
+
+/// What one read did: `None` when nothing was waiting, and 0 at the end or when it failed for good.
+priv fn receive(mut c: Client) -> Option<u64> needs { std.sys.Net } {
+    let fd = std.os.from_raw(c.fd)
+    let got = try std.sys.Net.recv_upto(fd, mut c.inbox, READ_SIZE)
+    let _ = std.os.into_raw(move fd)
+    (try moved(got)).ok() ?? .Some(0)
+}
+
+/// Reads what arrived and answers a whole request. Returns whether the client stays open.
+priv fn Server.on_readable(mut s: Server, mut c: Client) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
+{
+    let from = c.inbox.len()
+    let .Some(got) = receive(mut c) else { return true }
+    if got > 0 && c.phase is .Reading { c.deadline = std.sys.Clock.now() + idle_limit(c.http) }
+    match c.phase {
+        .Reading => if c.http { s.read_http(mut c, got == 0) } else { s.read_line(mut c, from, got == 0) },
+        _ => {
+            // Nothing more is expected; only the end matters.
+            c.inbox.clear()
+            got > 0
+        },
+    }
+}
+
+/// Answers the request line in `c.inbox` once its newline, or the end, has arrived.
+priv fn Server.read_line(mut s: Server, mut c: Client, from: u64, ended: bool) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
+{
+    let newline = std.bytes.find_byte(c.inbox, from, c.inbox.len(), '\n')
+    if newline > MAX_LINE {
+        put_line(mut c.outbox, std.json.encode<pasto.protocol.Response>(failure("The request is larger than 32 MiB")))
+        c.inbox.clear()
+        c.phase = .Refusing
+        return flush(mut c)
+    }
+    if newline == c.inbox.len() && !ended { return true }
+    if newline == 0 { return false }
+    let line = std.bytes.to_str(c.inbox.view_of()[..newline]) ?? ""
+    c.inbox = std.bytes.Bytes.new()
+    let decoded = try std.json.decode<pasto.protocol.Request>(line)
+    if decoded is .Ok(request) && request.command == "subscribe" {
+        c.phase = .Subscribed
+        c.deadline = FOREVER
+        return !ended
+    }
+    let response = match decoded {
+        .Ok(request) => s.respond(request, line),
+        .Err(e) => failure("Malformed IPC request: ${e.format()}"),
+    }
+    put_line(mut c.outbox, std.json.encode<pasto.protocol.Response>(response))
+    c.phase = .Replying
+    flush(mut c)
+}
+
+priv fn put_line(mut out: std.bytes.Bytes, line: str) {
+    out.push_str(line)
+    out.push_byte('\n')
+}
+
+/// Runs one request and queues the events it causes.
+priv fn Server.respond(mut s: Server, request: pasto.protocol.Request, line: str) -> pasto.protocol.Response
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
+{
+    if Chores.internal(request.command, line) is .Some(answer) { return answer }
+    let response = Backend.run(request)
+    if !response.ok { return response }
+    for event in events_of(request) { Hub.emit(event) }
+    if request.command == "settingsSet" && response.settings is .Some(now) { s.apply_settings(now) }
+    if response.status is .Some(status) {
+        response.status = .Some(pasto.protocol.Status { mcp_http_endpoint: s.mcp_url(), ..status.clone() })
+    }
+    response
+}
+
+/// Runs MCP requests through the server, so they cause events and see live status too.
+priv layer Backend.Through(url: Option<str>): Backend needs { Backend, Hub } {
+    fn run(request: pasto.protocol.Request) -> pasto.protocol.Response {
+        let response = Backend.run(request)
+        if response.ok { for event in events_of(request) { Hub.emit(event) } }
+        if response.status is .Some(status) {
+            response.status = .Some(pasto.protocol.Status { mcp_http_endpoint: url.clone(), ..status.clone() })
+        }
+        response
+    }
+}
+
+/// Answers the HTTP request in `c.inbox` once it's whole.
+priv fn Server.read_http(mut s: Server, mut c: Client, ended: bool) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, Backend, Hub }
+{
+    let step = provide { Backend.Through(s.mcp_url()) } { pasto.mcp.http_step(c.inbox, s.endpoint) }
+    match move step {
+        .More { go_ahead } => {
+            if go_ahead && !c.continued {
+                c.continued = true
+                c.outbox.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+                return flush(mut c)
+            }
+            !ended
+        },
+        .Reply { bytes } => {
+            c.outbox.push_bytes(bytes)
+            c.inbox = std.bytes.Bytes.new()
+            c.phase = .Refusing
+            flush(mut c)
+        },
+    }
+}
+
+/// Sends what the socket will take. Returns whether the client stays open.
+priv fn flush(mut c: Client) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let fd = std.os.from_raw(c.fd)
+    let sent: u64 = 0
+    let ok = loop {
+        if sent == c.outbox.len() { break true }
+        let step = try moved(try std.sys.Net.send_from(fd, c.outbox, sent))
+        match step {
+            .Ok(.Some(n)) => { sent += n },
+            .Ok(.None) => break true,
+            .Err(_) => break false,
+        }
+    }
+    c.outbox.consume(sent)
+    let done = c.outbox.is_empty()
+    if ok && done && c.phase is .Refusing { std.sys.Net.shutdown_write(fd) ?? () }
+    let _ = std.os.into_raw(move fd)
+    if !ok || (done && c.phase is .Replying) { return false }
+    if done && c.phase is .Refusing {
+        c.phase = .Lingering
+        c.deadline = std.sys.Clock.now() + LINGER
+    } else if sent > 0 && !(c.phase is .Subscribed) {
+        c.deadline = std.sys.Clock.now() + idle_limit(c.http)
+    }
+    true
+}
+
+/// Closes every client that ran out of time.
+priv fn Server.drop_late(mut s: Server) needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let late: Vec<u64> = []
+    for id in s.clients.keys_view() { if s.clients.get_view(id) is .Some(c) && c.deadline <= now { late.push(id) } }
+    for id in late { s.hang_up(id) }
+}
+
+priv fn Server.hang_up(mut s: Server, id: u64) needs { std.sys.Poll, std.sys.Net } {
+    if s.clients.remove(id) is .Some(c) { close_raw(mut s.poll, c.fd) }
+}
+
+/// Sends the queued events to every subscriber, dropping those that are gone or far behind.
+priv fn Server.broadcast(mut s: Server) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, Hub } {
+    let events = Hub.take()
+    if events.is_empty() { return }
+    let ids: Vec<u64> = s.clients.keys_view().to_vec()
+    for id in ids {
+        if !s.is_subscribed(id) { continue }
+        let .Some(c) = s.clients.remove(id) else { continue }
+        for event in events { put_line(mut c.outbox, "{\"event\":\"$event\"}") }
+        if !flush(mut c) || c.outbox.len() > MAX_BACKLOG {
+            close_raw(mut s.poll, c.fd)
+            continue
+        }
+        let interest = if c.outbox.is_empty() { std.sys.Interest.of(.Readable) } else { std.sys.Interest.of(.Writable) }
+        std.sys.Poll.modify(mut s.poll, c.fd, std.sys.Token { raw: id }, interest) ?? ()
+        s.clients.insert(id, move c)
+    }
+    Hub.set_subscribers(s.subscribers())
+}
+
+/// Closes every connection and listener.
+pub fn Server.close(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
+    let ids: Vec<u64> = s.clients.keys_view().to_vec()
+    for id in ids { s.hang_up(id) }
+    s.drop_http()
+    if s.socket is .Some(raw) { close_raw(mut s.poll, raw) }
+    s.socket = .None
+    std.sys.Poll.close(mut s.poll) ?? ()
+}

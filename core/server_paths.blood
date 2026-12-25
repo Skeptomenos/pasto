@@ -1,0 +1,17 @@
+/// Where the socket lives on each platform.
+namespace pasto.server
+
+/// The socket path: `--socket`, else `PASTO_SOCKET_PATH`, else this platform's own place.
+pub fn socket_path(chosen: Option<str>) -> str needs { std.sys.Env } {
+    if chosen is .Some(path) { return pasto.cli.expand_home(path) }
+    socket_path_on(std.os.target())
+}
+
+/// The default socket path on `os`, honouring `PASTO_SOCKET_PATH`.
+pub fn socket_path_on(os: std.os.Os) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("PASTO_SOCKET_PATH") is .Some(path) { return path }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if os is .MacOs { return std.path.join(home, "Library/Application Support/Pasto/pasto.sock") }
+    let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? std.path.join(home, ".local/share")
+    std.path.join(runtime, "pasto/pasto.sock")
+}

@@ -1,0 +1,48 @@
+/// Events for subscribed UIs, and the drawer, which is opened and closed by event.
+namespace pasto.server
+
+pub service Hub {
+    /// Queues `event` for every subscriber.
+    fn emit(event: str);
+    /// Takes the queued events, oldest first and each at most once.
+    fn take() -> Vec<str>;
+    /// Says how many UIs are subscribed now.
+    fn set_subscribers(count: u64);
+}
+
+priv struct HubState { events: Vec<str>, subscribers: u64 }
+
+pub layer Hub.Live: Hub, pasto.Drawer {
+    let state: Shared<Mutex<HubState>> = Shared.new_mutex<HubState>(HubState { events: [], subscribers: 0 })
+
+    fn emit(event: str) { state.with_mutex { mut s => queue(mut s, event) } }
+    fn take() -> Vec<str> { state.with_mutex { mut s => std.mem.take(mut s.events) } }
+    fn set_subscribers(count: u64) { state.with_mutex { mut s => { s.subscribers = count } } }
+    fn open() -> bool {
+        state.with_mutex { mut s =>
+            if s.subscribers > 0 { queue(mut s, "openDrawer") }
+            s.subscribers > 0
+        }
+    }
+    fn close() { state.with_mutex { mut s => queue(mut s, "closeDrawer") } }
+}
+
+priv fn queue(mut s: HubState, event: str) {
+    if !s.events.contains(event) { s.events.push(event.clone()) }
+}
+
+/// The events a request causes once it has succeeded.
+pub fn events_of(request: pasto.protocol.Request) -> Vec<str> {
+    match request.command {
+        "addText" | "addImage" | "addFiles" => if request.pinboard.is_some() { ["itemsChanged", "pinboardsChanged"] } else { ["itemsChanged"] },
+        "copy" | "paste" | "rename" | "editText" => ["itemsChanged"],
+        "pin" | "unpin" | "pinboardCreate" | "pinboardRename" | "pinboardColor" | "pinboardDelete" | "pinboardMove" => ["itemsChanged", "pinboardsChanged"],
+        "delete" | "clear" => ["itemsChanged", "pinboardsChanged", "stackChanged"],
+        "stackPop" | "stackPasteAll" => ["stackChanged", "itemsChanged"],
+        "stackPush" | "stackUndo" | "stackClear" | "stackReverse" | "stackStart" | "stackStop" | "stackRemove" | "stackMove" => ["stackChanged"],
+        "pause" | "resume" => ["settingsChanged"],
+        // A smaller limit or another order changes the list as well.
+        "settingsSet" => ["settingsChanged", "itemsChanged"],
+        _ => [],
+    }
+}
