@@ -148,7 +148,7 @@ priv fn render_status(response: pasto.protocol.Response) -> Printed {
     out.push("  Items:          ${s.item_count} (${s.pinned_count} pinned across ${s.pinboard_count} pinboards)\n")
     out.push("  Paste Stack:    ${if s.stack_active { "active" } else { "inactive" }} (${s.stack_count} queued)\n")
     out.push("  Plain Text:     ${if s.plain_text_mode { "on" } else { "off" }}\n")
-    out.push("  Auto Paste:     ${if s.accessibility_trusted { "available" } else { "unavailable (needs wtype)" }}\n")
+    out.push("  Auto Paste:     ${if s.accessibility_trusted { "available" } else { paste_needs() }}\n")
     out.push("  MCP HTTP:       ${s.mcp_http_endpoint ?? "disabled"}\n")
     out.push("  Socket:         ${s.socket_path}\n")
     out.push("  Store:          ${s.store_path}\n")
@@ -234,4 +234,9 @@ priv fn pad(text: str, width: u64) -> str {
     let out = prefix(text, width - 1)
     for _ in char_count(out)..width { out.push(" ") }
     out
+}
+
+/// What's missing when Pasto can't paste for the user.
+priv fn paste_needs() -> str {
+    if std.os.target() is .MacOs { "unavailable (needs Accessibility permission)" } else { "unavailable (needs wtype in a Wayland session)" }
 }

@@ -1,0 +1,17 @@
+namespace pasto.capture_link_tests
+
+test "a page's title and picture come from its head" {
+    let page = """
+        <html><head><title>
+          Plain &amp; simple &#8212; caf&#xE9; &bogus; </title>
+        <META content='A "quoted" > title' property=og:title>
+        <meta name="twitter:image" content="/small.png"/><meta property="og:image" content="pic/a.png?x=1&amp;y=2">
+        """
+    assert pasto.capture.page_title(page) == .Some("A \"quoted\" > title")
+    assert pasto.capture.page_picture(page) == .Some("pic/a.png?x=1&y=2")
+    assert pasto.capture.page_title("<title>Plain &amp; simple\n &#8212; caf&#xE9; &bogus;</title>") == .Some("Plain & simple — café &bogus;")
+    assert pasto.capture.page_title("<title>  </title>").is_none()
+    assert pasto.capture.page_title("<title>never ends").is_none()
+    assert pasto.capture.page_title("<meta property=\"og:title\" content=\"cut").is_none()
+    assert pasto.capture.page_picture("<meta name='twitter:image' content='t.png'>") == .Some("t.png")
+}

@@ -1,0 +1,55 @@
+/// The two helpers, which this program runs as when the daemon or `wl-paste` starts it.
+namespace pasto.capture
+
+/// `pasto enrich SOCKET TOKEN ID`: looks up the link on standard input, or else reads the text in
+/// the item's picture, and tells the daemon.
+pub fn enrich(socket: str, token: str, id: str) -> bool
+    needs {
+        pasto.platform.Reader, pasto.platform.linux.Toolbox, std.sys.Process, std.sys.Stdio,
+        std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    }
+{
+    let url = pasto.cli.stdin_text() ?? ""
+    let picture: Vec<u8> = []
+    if url.is_empty() {
+        let .Ok(reply) = try tell(socket, Report { command: PICTURE, token: token.clone(), id: .Some(id.clone()) }) else { return false }
+        picture = from_base64(reply.raw_image_base64 ?? return false)
+    }
+    let found = find_out(url, picture)
+    if found.is_empty() { return true }
+    let report = Report { command: FOUND, token: token.clone(), id: .Some(id.clone()), text: found.text.clone(), title: found.title.clone() }
+    if !url.is_empty() { report.url = .Some(url) }
+    if found.picture is .Some(p) { report.picture = .Some(pasto.text.base64(p)) }
+    sent(socket, report)
+}
+
+/// `pasto capture-event SOCKET TOKEN`: reads the clipboard for the daemon. `state` is what
+/// `wl-paste` says about it.
+pub fn capture_event(socket: str, token: str, state: str) -> bool
+    needs {
+        pasto.platform.linux.Toolbox, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio,
+        std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    }
+{
+    // The app that was copied from may wait until this is read, and answer nobody else meanwhile.
+    drain_stdin()
+    let report = Report { command: CLIP, token: token.clone() }
+    // The daemon hears of every change, even one with nothing to keep, to tell the first one apart.
+    if state == "nil" || state == "clear" { return sent(socket, report) }
+    let .Ok(now) = try pasto.server.send(socket, pasto.cli.request("settingsGet")) else { return false }
+    let .Some(settings) = now.settings else { return false }
+    let app = pasto.platform.linux.front_app()
+    if !pasto.ingest.accepts(settings, app) { return sent(socket, report) }
+    if pasto.platform.linux.read_clip(settings) is .Some(formats) { report.formats = .Some([ Part.of(f) for f in formats ]) }
+    if app is .Some(a) { report.app = .Some(App { id: a.id.clone(), name: a.name.clone(), path: a.path.clone() }) }
+    sent(socket, report)
+}
+
+priv fn sent(socket: str, report: Report) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if (try tell(socket, report)) is .Ok(reply) { reply.ok } else { false }
+}
+
+priv fn drain_stdin() needs { std.sys.Stdio } {
+    let chunk = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut chunk) ?? 0) > 0 { chunk.clear() }
+}

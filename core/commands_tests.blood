@@ -1,0 +1,512 @@
+/// Ports of the Swift tests for the command executor, history manager, Pinboards and Paste Stack,
+/// run against an in-memory database and desktop.
+namespace pasto.commands_tests
+
+priv fn cmd(command: str) -> pasto.protocol.Request {
+    pasto.protocol.Request {
+        command: command.clone(), query: .None, targets: .None, text: .None, title: .None, clear_title: .None,
+        pinboard: .None, create_pinboard_if_missing: .None, color: .None, file_paths: .None, image_path: .None,
+        kind_filter: .None, app_filter: .None, since_filter: .None, pinned_only: .None, limit: .None,
+        plain_text: .None, no_clipboard: .None, include_pinned: .None, target_app: .None, include_raw_data: .None,
+        paste_on_pop: .None, uti: .None, separator: .None, settings: .None, position: .None,
+    }
+}
+
+/// A command on one item.
+priv fn on(command: str, ref: str) -> pasto.protocol.Request {
+    pasto.protocol.Request { targets: .Some([ref.clone()]), ..cmd(command) }
+}
+
+priv fn changes(json: str) -> pasto.protocol.Request fails { std.json.Bad } {
+    pasto.protocol.Request { settings: .Some(std.json.decode<pasto.protocol.Settings>(json)?), ..cmd("settingsSet") }
+}
+
+priv fn new_state() -> pasto.commands.State {
+    pasto.commands.State.new("ipc", pasto.commands.Paths { store: "/data/pasto.sqlite", socket: "/run/pasto.sock", home: "/home/me" })
+}
+
+priv fn run(mut st: pasto.commands.State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, pasto.Images, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    pasto.commands.execute(mut st, req)
+}
+
+priv fn got<T: std.Clone>(o: Option<T>) -> T fails { NotFound } { o.clone().get()? }
+
+/// Adds text a second after whatever came before, and answers its ID.
+priv fn add(mut st: pasto.commands.State, text: str) -> str needs { sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, pasto.Images, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random } {
+    std.sys.Clock.Test.advance(std.time.seconds(1))
+    let r = run(mut st, pasto.protocol.Request { text: .Some(text.clone()), no_clipboard: .Some(true), ..cmd("addText") })
+    if r.item is .Some(i) { i.id.clone() } else { "" }
+}
+
+priv fn texts(items: Option<Vec<pasto.protocol.Item>>) -> Vec<str> {
+    [ i.text_content.clone() ?? "" for i in items ?? [] ]
+}
+
+priv fn history(mut st: pasto.commands.State) -> Vec<str> needs { sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, pasto.Images, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    texts(run(mut st, cmd("list")).items)
+}
+
+priv fn queued(r: pasto.protocol.Response) -> Vec<str> {
+    if r.stack is .Some(s) { texts(.Some(s.items.clone())) } else { [] }
+}
+
+priv fn words(s: str) -> pasto.ingest.Clip { pasto.ingest.Clip { text: .Some(s.clone()) } }
+
+priv fn png(w: u32, h: u32, shade: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() {
+        for b in [shade, shade, shade, 255] { pixels.push(b) }
+    }
+    image.png_encode(image.Image { w, h, pixels })?
+}
+
+const PLAIN: str = "text/plain;charset=utf-8"
+
+test "add, search, organize, copy and stack work together as in the Swift executor test" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let made = run(mut st, pasto.protocol.Request { title: .Some("Work"), color: .Some("indigo"), ..cmd("pinboardCreate") })
+            assert made.ok && made.message == .Some("Created Pinboard 'Work' (#5856D6)")
+
+            let code = "func greetUser(name: String) -> String {\n    return \"Hello\"\n}"
+            let first = run(mut st, pasto.protocol.Request { text: .Some(code.clone()), title: .Some("Swift Greeter"), pinboard: .Some("Work"), ..cmd("addText") })
+            let greeter = got(first.item)?
+            assert first.ok && greeter.kind == "code" && greeter.pinboards == ["Work"] && greeter.is_pinned
+            assert greeter.source_app_name == .Some("Pasto CLI") && greeter.formats == .Some(["TXT"])
+            assert first.message == .Some("Added text item (${pasto.text.count(code)} chars)")
+            assert pasto.DesktopControl.clipboard_text(PLAIN) == .Some(code.clone())
+
+            let _ = add(mut st, "#FF453A")
+            assert pasto.DesktopControl.clipboard_text(PLAIN) == .Some(code.clone())
+
+            let colors = run(mut st, pasto.protocol.Request { kind_filter: .Some("color"), ..cmd("list") }).items.get()?
+            assert colors.len() == 1 && colors[0].index == 1 && got(colors[0].color)?.rgb == "rgb(255, 69, 58)"
+            let work = run(mut st, pasto.protocol.Request { pinboard: .Some("work"), ..cmd("list") }).items.get()?
+            assert work.len() == 1 && work[0].index == 2 && work[0].custom_title == .Some("Swift Greeter")
+
+            let copied = run(mut st, pasto.protocol.Request { plain_text: .Some(true), ..on("copy", greeter.short_id) })
+            assert copied.ok && got(copied.item)?.index == 1
+            let renamed = run(mut st, pasto.protocol.Request { title: .Some(" Updated Greeter "), ..on("rename", "1") })
+            assert renamed.message == .Some("Renamed item ${greeter.short_id} to 'Updated Greeter'")
+            let unpinned = run(mut st, pasto.protocol.Request { pinboard: .Some("Work"), ..on("unpin", "@1") })
+            assert !got(unpinned.item)?.is_pinned && got(unpinned.item)?.pinboards.is_empty()
+
+            let pushed = run(mut st, pasto.protocol.Request { targets: .Some(["1", "2"]), ..cmd("stackPush") })
+            assert got(pushed.stack)?.is_active && got(pushed.stack)?.items.len() == 2
+            let _ = run(mut st, cmd("stackReverse"))
+            let popped = run(mut st, cmd("stackPop"))
+            assert got(popped.item)?.text_content == .Some("#FF453A")
+            assert pasto.DesktopControl.clipboard_text(PLAIN) == .Some("#FF453A")
+
+            assert run(mut st, on("delete", "2")).message == .Some("Deleted 1 item(s)")
+            assert run(mut st, cmd("list")).items.get()?.len() == 1
+        }
+    }
+}
+
+test "the Paste Stack joins, undoes, removes, moves and forgets deleted items" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            assert run(mut st, cmd("stackPop")).error == .Some("Paste Stack is empty")
+            assert run(mut st, cmd("stackPasteAll")).error == .Some("Paste Stack is empty")
+            assert run(mut st, cmd("stackUndo")).error == .Some("Nothing to undo in Paste Stack")
+            let alpha = add(mut st, "Alpha")
+            let beta = add(mut st, "Beta")
+            let gamma = add(mut st, "Gamma")
+            assert queued(run(mut st, pasto.protocol.Request { targets: .Some(["3", "2", "1"]), ..cmd("stackPush") })) == ["Alpha", "Beta", "Gamma"]
+            assert run(mut st, cmd("stackPop")).item.get()?.text_content == .Some("Alpha")
+            assert queued(run(mut st, cmd("stackUndo"))) == ["Alpha", "Beta", "Gamma"]
+
+            assert queued(run(mut st, pasto.protocol.Request { position: .Some(1), ..on("stackMove", gamma) })) == ["Gamma", "Alpha", "Beta"]
+            assert run(mut st, pasto.protocol.Request { position: .Some(4), ..on("stackMove", gamma) }).error == .Some("Position 4 is out of range (1..3)")
+            assert queued(run(mut st, on("stackRemove", alpha))) == ["Gamma", "Beta"]
+            assert queued(run(mut st, cmd("stackUndo"))) == ["Gamma", "Alpha", "Beta"]
+
+            let _ = st.take_events()
+            assert run(mut st, on("delete", beta)).ok
+            assert st.take_events() == ["itemsChanged", "pinboardsChanged", "stackChanged"]
+            let joined = run(mut st, pasto.protocol.Request { separator: .Some("comma"), ..cmd("stackPasteAll") })
+            assert joined.message == .Some("Joined 2 Paste Stack items (12 chars)")
+            assert pasto.DesktopControl.clipboard_text(PLAIN) == .Some("Gamma, Alpha")
+            assert got(joined.stack)?.items.is_empty()
+        }
+    }
+}
+
+test "a clipboard that can't be written leaves the queue and the history as they were" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let one = add(mut st, "One")
+            let _ = add(mut st, "Two")
+            let _ = run(mut st, on("stackPush", one))
+            pasto.DesktopControl.set_failure(.Some("The clipboard is unavailable"))
+            assert run(mut st, cmd("stackPop")).error == .Some("The clipboard is unavailable")
+            assert !run(mut st, cmd("stackPasteAll")).ok && st.stack.ids.len() == 1
+            assert !run(mut st, on("copy", one)).ok
+            assert history(mut st) == ["Two", "One"]
+            // An add keeps the item, and says what didn't happen.
+            let added = run(mut st, pasto.protocol.Request { text: .Some("Three"), ..cmd("addText") })
+            assert !added.ok && added.item.is_some()
+            assert added.error == .Some("Added text item (5 chars), but couldn't copy it: The clipboard is unavailable")
+        }
+    }
+}
+
+test "paste closes the drawer first and reports a missing permission in the Swift app's words" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let _ = add(mut st, "Hello")
+            assert run(mut st, cmd("paste")).ok
+            assert pasto.DesktopControl.log().calls == ["clipboard", "close", "paste"]
+
+            pasto.DesktopControl.set_apps(["TextEdit", "Text"])
+            assert run(mut st, pasto.protocol.Request { target_app: .Some("text"), ..cmd("paste") }).ok
+            assert pasto.DesktopControl.log().pastes == [.None, .Some("Text")]
+            assert run(mut st, pasto.protocol.Request { target_app: .Some("Nope"), ..cmd("paste") }).error == .Some("Target application 'Nope' is not currently running")
+
+            pasto.DesktopControl.set_paste_block(.Some(pasto.PasteBlock {
+                reason: "Accessibility permission is required to simulate ⌘V",
+                fix: "Enable Pasto in System Settings → Privacy & Security → Accessibility.",
+            }))
+            let blocked = run(mut st, cmd("paste"))
+            assert !blocked.ok && blocked.item.is_some()
+            assert blocked.error == .Some("Copied item to clipboard, but Accessibility permission is required to simulate ⌘V paste. Enable Pasto in System Settings → Privacy & Security → Accessibility.")
+            let _ = run(mut st, cmd("stackPush"))
+            let popped = run(mut st, pasto.protocol.Request { paste_on_pop: .Some(true), ..cmd("stackPop") })
+            assert popped.error == .Some("Popped item to clipboard, but Accessibility permission is required to simulate ⌘V.") && popped.message.is_none()
+            assert !run(mut st, cmd("status")).status.get()?.accessibility_trusted
+        }
+    }
+}
+
+test "items are found by place, latest, ID and ID prefix, with the Swift app's errors" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            assert run(mut st, cmd("get")).error == .Some("Clipboard history is empty")
+            let one = add(mut st, "One")
+            let _ = add(mut st, "Two")
+            for ref in ["2", "@2", one.clone(), one.replace("-", ""), one[0..8].clone(), std.text.ascii_upper_str(one)] {
+                assert run(mut st, on("get", ref)).item.get()?.text_content == .Some("One")
+            }
+            assert run(mut st, on("get", " Latest ")).item.get()?.text_content == .Some("Two")
+            assert run(mut st, on("get", "3")).error == .Some("History index 3 is out of range (1..2)")
+            assert run(mut st, on("get", "zz")).error == .Some("No clipboard item matching 'zz' (use 1-based index, 'latest', 4+ char ID prefix, or full UUID)")
+            assert run(mut st, on("get", "zzzz")).error == .Some("No clipboard item matching 'zzzz'")
+            assert run(mut st, cmd("pin")).error == .Some("Missing item target to pin")
+            assert run(mut st, cmd("delete")).error == .Some("Specify at least one item target to delete")
+            assert run(mut st, cmd("frobnicate")).error == .Some("Unknown command 'frobnicate'")
+            // Nothing is deleted when any target is wrong.
+            assert !run(mut st, pasto.protocol.Request { targets: .Some(["1", "9"]), ..cmd("delete") }).ok
+            assert history(mut st) == ["Two", "One"]
+            assert run(mut st, pasto.protocol.Request { targets: .Some(["1", "latest", "2"]), ..cmd("delete") }).message == .Some("Deleted 2 item(s)")
+        }
+    }
+}
+
+test "repeated clips move to the top, and Date Added order keeps them in place" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let first = add(mut st, "First")
+            let _ = add(mut st, "Second")
+            let created = run(mut st, on("get", first)).item.get()?.created_at
+            assert add(mut st, "First") == first
+            assert history(mut st) == ["First", "Second"]
+            assert run(mut st, on("get", first)).item.get()?.created_at == created && created == "1970-01-01T00:00:01Z"
+            assert run(mut st, changes("{\"sortOrder\":\"Date Added\"}")?).ok
+            assert history(mut st) == ["Second", "First"]
+            assert run(mut st, on("get", first)).item.get()?.index == 2
+        }
+    }
+}
+
+test "search covers titles, text, links, apps, OCR and file names without case or accents" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            std.sys.Fs.write("/architecture-diagram.pdf", b"%PDF-1.4")?
+            std.sys.Fs.write("/shot.png", png(30, 20, 9)?)?
+            let _ = run(mut st, pasto.protocol.Request { text: .Some("Objective 1: Ship Paste UI"), title: .Some("Quarterly OKR Template"), ..cmd("addText") })
+            let picture = run(mut st, pasto.protocol.Request { image_path: .Some("/shot.png"), ..cmd("addImage") }).item.get()?
+            assert picture.kind == "image" && picture.image_width == .Some(30) && picture.image_height == .Some(20) && picture.formats == .Some(["PNG"])
+            assert st.take_wanted() == [pasto.commands.Wanted { id: picture.id.clone(), url: .None }]
+            pasto.ingest.set_ocr(mut st, picture.id, "Invoice #94821 Total EUR 420")?
+            let file = run(mut st, pasto.protocol.Request { file_paths: .Some(["/./architecture-diagram.pdf"]), ..cmd("addFiles") }).item.get()?
+            assert file.preview == "architecture-diagram.pdf" && file.file_paths == .Some(["/architecture-diagram.pdf"]) && file.total_size_bytes == 8
+            let _ = add(mut st, "Crème brûlée, 100%_sure")
+
+            for hit in [("quarterly", "Quarterly OKR Template"), ("94821", "Image"), ("ARCHITECTURE-diagram", "architecture-diagram.pdf"), ("creme BRULEE", "Crème brûlée, 100%_sure"), ("%_", "Crème brûlée, 100%_sure")] {
+                let found = run(mut st, pasto.protocol.Request { query: .Some(hit.0.clone()), ..cmd("search") }).items.get()?
+                assert found.len() == 1 && found[0].preview == hit.1
+            }
+            assert run(mut st, pasto.protocol.Request { query: .Some("pasto cli"), ..cmd("search") }).items.get()?.len() == 4
+            // A query can't match across the end of one field and the start of the next.
+            assert run(mut st, pasto.protocol.Request { query: .Some("UIQuarterly"), ..cmd("search") }).items.get()?.is_empty()
+            let gone = run(mut st, pasto.protocol.Request { file_paths: .Some(["/nope"]), ..cmd("addFiles") })
+            assert gone.error == .Some("File not found: /nope")
+            assert run(mut st, pasto.protocol.Request { file_paths: .Some(["~/x"]), ..cmd("addFiles") }).error == .Some("File not found: /home/me/x")
+            assert run(mut st, pasto.protocol.Request { image_path: .Some("/architecture-diagram.pdf"), ..cmd("addImage") }).error == .Some("Invalid or unreadable image file: /architecture-diagram.pdf")
+        }
+    }
+}
+
+test "lists filter by app, pin, date and limit, and refuse unknown filters" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            std.sys.Clock.Test.advance(std.time.seconds(20 * 86400))
+            let safari = pasto.store.SourceApp { id: .Some("com.apple.Safari"), name: .Some("Safari") }
+            let notes = pasto.store.SourceApp { id: .Some("com.apple.Notes"), name: .Some("Notes") }
+            let _ = pasto.ingest.clip(mut st, pasto.ingest.Clip { text: .Some("https://pasteapp.io"), source: .Some(safari.clone()) })?
+            std.sys.Clock.Test.advance(std.time.seconds(86400))
+            let _ = pasto.ingest.clip(mut st, pasto.ingest.Clip { text: .Some("Shopping list"), source: .Some(notes) })?
+            let _ = pasto.ingest.clip(mut st, pasto.ingest.Clip { text: .Some("#FF375F"), source: .Some(safari) })?
+            assert run(mut st, pasto.protocol.Request { app_filter: .Some("apple.saf"), ..cmd("list") }).items.get()?.len() == 2
+            assert texts(run(mut st, pasto.protocol.Request { kind_filter: .Some("LINK"), ..cmd("list") }).items) == ["https://pasteapp.io"]
+            assert texts(run(mut st, pasto.protocol.Request { since_filter: .Some("yesterday"), ..cmd("list") }).items) == ["https://pasteapp.io"]
+            assert run(mut st, pasto.protocol.Request { since_filter: .Some("today"), ..cmd("list") }).items.get()?.len() == 2
+            assert run(mut st, pasto.protocol.Request { limit: .Some(1), ..cmd("list") }).items.get()?.len() == 1
+            let _ = run(mut st, on("pin", "2"))
+            let pinned = run(mut st, pasto.protocol.Request { pinned_only: .Some(true), ..cmd("list") }).items.get()?
+            assert pinned.len() == 1 && pinned[0].index == 2
+            assert run(mut st, pasto.protocol.Request { kind_filter: .Some("video"), ..cmd("list") }).error == .Some("Unknown card kind 'video'. Valid kinds: text, link, image, file, color, code")
+            assert run(mut st, pasto.protocol.Request { since_filter: .Some("Ages"), ..cmd("list") }).error == .Some("Unknown --since filter 'ages'. Use: today, yesterday, week, month")
+        }
+    }
+}
+
+test "Pinboards hold an item one at a time, and deleting one only unpins" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            assert run(mut st, pasto.protocol.Request { pinboard: .Some("x"), ..cmd("list") }).error == .Some("No Pinboards exist yet (create one with `pasto pinboards create <name>`)")
+            pasto.store.seed_pinboards(0)?
+            pasto.store.seed_pinboards(0)?
+            let id = add(mut st, "https://github.com/Skeptomenos/pasto")
+            let _ = run(mut st, pasto.protocol.Request { pinboard: .Some("useful links"), ..on("pin", id) })
+            let moved = run(mut st, pasto.protocol.Request { pinboard: .Some("3"), ..on("pin", id) })
+            assert got(moved.item)?.pinboards == ["Code Snippets"]
+            let boards = run(mut st, cmd("pinboardsList")).pinboards.get()?
+            assert [ b.item_count for b in boards ] == [0, 0, 1]
+            assert [ b.color_hex.clone() for b in boards ] == ["#FF453A", "#FFD60A", "#0A84FF"]
+
+            let order = run(mut st, pasto.protocol.Request { pinboard: .Some("Code Snippets"), position: .Some(1), ..cmd("pinboardMove") }).pinboards.get()?
+            assert [ b.name.clone() for b in order ] == ["Code Snippets", "Useful Links", "Important Notes"]
+            assert order[0].index == 1 && order[0].sort_order == 0
+            let renamed = run(mut st, pasto.protocol.Request { pinboard: .Some(order[0].short_id.clone()), title: .Some("Dev"), ..cmd("pinboardRename") })
+            assert renamed.message == .Some("Renamed Pinboard 'Code Snippets' to 'Dev'") && got(renamed.pinboard)?.name == "Dev"
+            let green = run(mut st, pasto.protocol.Request { pinboard: .Some("dev"), color: .Some("green"), ..cmd("pinboardColor") })
+            assert green.ok && got(green.pinboard)?.index == 1
+            assert !run(mut st, pasto.protocol.Request { pinboard: .Some("dev"), color: .Some("plaid"), ..cmd("pinboardColor") }).ok
+
+            assert run(mut st, pasto.protocol.Request { pinboard: .Some("dev"), ..cmd("pinboardDelete") }).message == .Some("Deleted Pinboard 'Dev'")
+            assert !run(mut st, on("get", id)).item.get()?.is_pinned
+            assert run(mut st, pasto.protocol.Request { pinboard: .Some("dev"), ..cmd("pinboardDelete") }).error == .Some("Pinboard 'dev' not found. Available Pinboards: Useful Links, Important Notes")
+
+            let bad = run(mut st, pasto.protocol.Request { pinboard: .Some("New"), create_pinboard_if_missing: .Some(true), color: .Some("plaid"), text: .Some("t"), ..cmd("addText") })
+            assert !bad.ok && run(mut st, cmd("list")).items.get()?.len() == 1
+            let good = run(mut st, pasto.protocol.Request { pinboard: .Some("New"), create_pinboard_if_missing: .Some(true), text: .Some("t"), ..cmd("addText") })
+            assert got(good.item)?.pinboards == ["New"]
+        }
+    }
+}
+
+test "clearing and pruning keep pinned items" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let keep = add(mut st, "Keep")
+            let _ = run(mut st, on("pin", keep))
+            for i in 0..60 { let _ = add(mut st, "Item $i") }
+            assert run(mut st, changes("{\"historyLimit\":10}")?).settings.get()?.history_limit == .Some(50)
+            let left = run(mut st, pasto.protocol.Request { limit: .Some(0), ..cmd("list") }).items.get()?
+            assert left.len() == 51 && left[49].text_content == .Some("Item 10") && left[50].id == keep
+            let _ = add(mut st, "Newest")
+            assert run(mut st, cmd("status")).status.get()?.item_count == 51
+            assert run(mut st, cmd("clear")).message == .Some("Cleared unpinned clipboard history")
+            assert history(mut st) == ["Keep"]
+            assert run(mut st, pasto.protocol.Request { include_pinned: .Some(true), ..cmd("clear") }).ok
+            assert history(mut st).is_empty()
+        }
+    }
+}
+
+test "auto-delete removes old unpinned items by when they were first copied" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let old = add(mut st, "Old")
+            let _ = run(mut st, on("pin", add(mut st, "Old but pinned")))
+            std.sys.Clock.Test.advance(std.time.seconds(7200))
+            let _ = add(mut st, "New")
+            let _ = run(mut st, on("copy", old))
+            pasto.ingest.maintain(mut st)?
+            assert history(mut st).len() == 3
+            assert run(mut st, changes("{\"autoDeleteInterval\":\"oneHour\"}")?).ok
+            assert history(mut st) == ["New", "Old but pinned"]
+            std.sys.Clock.Test.advance(std.time.seconds(7200))
+            let _ = st.take_events()
+            pasto.ingest.maintain(mut st)?
+            assert history(mut st) == ["Old but pinned"] && !st.take_events().is_empty()
+        }
+    }
+}
+
+test "rich text keeps every format until it's edited" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let clip = pasto.ingest.Clip { text: .Some("Hello Pasto"), rtf: .Some(std.bytes.of_str("{\\rtf1 x}")), html: .Some(std.bytes.of_str("<b>Hello Pasto</b>")) }
+            let id = pasto.ingest.clip(mut st, clip)?.get()?.id
+            let item = run(mut st, on("get", id)).item.get()?
+            assert item.content_type == "rtf" && item.formats == .Some(["HTML", "RTF", "TXT"])
+
+            let html = run(mut st, pasto.protocol.Request { uti: .Some("public.html"), ..on("get", id) })
+            assert html.raw_data_uti == .Some("text/html") && html.raw_data_base64 == .Some(pasto.text.base64("<b>Hello Pasto</b>"))
+            let none = run(mut st, pasto.protocol.Request { uti: .Some("png"), ..on("get", id) })
+            assert none.error == .Some("Format 'png' not stored on item ${item.short_id}. Available: text/html, text/rtf, text/plain;charset=utf-8")
+
+            let _ = run(mut st, on("copy", id))
+            assert [ f.mime.clone() for f in pasto.DesktopControl.log().clipboard ] == ["text/html", "text/rtf", PLAIN]
+            let _ = run(mut st, pasto.protocol.Request { plain_text: .Some(true), ..on("copy", id) })
+            assert [ f.mime.clone() for f in pasto.DesktopControl.log().clipboard ] == [PLAIN]
+            let _ = run(mut st, pasto.protocol.Request { uti: .Some("HTML"), ..on("copy", id) })
+            assert [ f.mime.clone() for f in pasto.DesktopControl.log().clipboard ] == ["text/html"]
+
+            let same = run(mut st, pasto.protocol.Request { text: .Some("Hello Pasto"), ..on("editText", id) })
+            assert same.ok && got(same.item)?.content_type == "rtf"
+            let edited = run(mut st, pasto.protocol.Request { text: .Some("https://example.com"), ..on("editText", id) }).item.get()?
+            assert edited.content_type == "text" && edited.kind == "link" && edited.formats == .Some(["TXT"]) && edited.total_size_bytes == 19
+            assert st.take_wanted() == [pasto.commands.Wanted { id: id.clone(), url: .Some("https://example.com") }]
+            assert !run(mut st, pasto.protocol.Request { text: .Some(""), ..on("editText", id) }).ok
+            // The old text is a new clip again.
+            assert add(mut st, "Hello Pasto") != id
+        }
+    }
+}
+
+test "captures follow the settings, the Paste Stack and plain text mode" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            assert pasto.ingest.clip(mut st, pasto.ingest.Clip { is_secret: true, ..words("hunter2") })?.is_none()
+            assert pasto.ingest.clip(mut st, pasto.ingest.Clip { is_remote: true, ..words("phone") })?.is_none()
+            assert pasto.ingest.clip(mut st, words(""))?.is_none()
+            let _ = run(mut st, changes("{\"ignorePasswordManagers\":false,\"captureImages\":false,\"ignoredApps\":[\"KeePassXC\",\"/Applications/Bank.app\"]}")?)
+            assert pasto.ingest.clip(mut st, pasto.ingest.Clip { is_secret: true, ..words("hunter2") })?.is_some()
+            let bank = pasto.store.SourceApp { path: .Some("/Applications/Bank.app") }
+            assert pasto.ingest.clip(mut st, pasto.ingest.Clip { source: .Some(bank), ..words("1234") })?.is_none()
+            let safe = pasto.store.SourceApp { id: .Some("keepassxc") }
+            assert pasto.ingest.clip(mut st, pasto.ingest.Clip { source: .Some(safe), ..words("1234") })?.is_none()
+            let shot = pasto.Format { mime: "image/png", data: png(2, 2, 1)? }
+            let kept = pasto.ingest.clip(mut st, pasto.ingest.Clip { images: [shot], ..words("alt text") })?.get()?
+            assert run(mut st, on("get", kept.id)).item.get()?.kind == "text"
+
+            let _ = run(mut st, cmd("stackStart"))
+            let _ = run(mut st, changes("{\"plainTextMode\":true}")?)
+            let writes = pasto.DesktopControl.log().clipboard_writes
+            let _ = pasto.ingest.clip(mut st, words("plain"))?
+            assert pasto.DesktopControl.log().clipboard_writes == writes
+            let _ = pasto.ingest.clip(mut st, pasto.ingest.Clip { html: .Some(std.bytes.of_str("<i>rich</i>")), ..words("rich") })?
+            assert pasto.DesktopControl.clipboard_text(PLAIN) == .Some("rich") && pasto.DesktopControl.log().clipboard.len() == 1
+            assert queued(run(mut st, cmd("stackStatus"))) == ["plain", "rich"]
+
+            assert run(mut st, cmd("pause")).status.get()?.is_paused
+            assert pasto.ingest.clip(mut st, words("while paused"))?.is_none()
+            assert run(mut st, cmd("resume")).message == .Some("Resumed clipboard capture")
+        }
+    }
+}
+
+test "images keep every format, dedupe by content and serve thumbnails" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let big = png(1120, 100, 200)?
+            let clip = pasto.ingest.Clip { images: [pasto.Format { mime: "com.adobe.pdf", data: std.bytes.of_str("%PDF-1") }, pasto.Format { mime: "image/png", data: big.clone() }] }
+            let first = pasto.ingest.clip(mut st, clip)?.get()?
+            assert first.is_new && !pasto.ingest.clip(mut st, clip)?.get()?.is_new
+            let raw = run(mut st, pasto.protocol.Request { include_raw_data: .Some(true), ..on("get", first.id) })
+            assert raw.raw_image_base64 == .Some(pasto.text.base64(big)) && got(raw.item)?.formats == .Some(["PDF", "PNG"])
+            assert run(mut st, on("thumbnail", first.id)).raw_image_base64.is_some()
+            let preview = pasto.store.preview(1)?.get()?
+            assert pasto.Images.size(preview) == .Some(pasto.ImageSize { width: 560, height: 50 })
+            assert pasto.ingest.image_for_ocr(first.id)?.get()?.mime == "image/png"
+            let _ = run(mut st, on("copy", first.id))
+            assert [ f.mime.clone() for f in pasto.DesktopControl.log().clipboard ] == ["com.adobe.pdf", "image/png"]
+            let note = add(mut st, "note")
+            assert !run(mut st, on("thumbnail", note)).ok
+        }
+    }
+}
+
+test "link details land only on an item that still holds that link" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let id = add(mut st, "https://example.com")
+            pasto.ingest.set_link(mut st, id, "https://other.example", .Some("Wrong"), .None)?
+            pasto.ingest.set_link(mut st, "gone", "https://example.com", .Some("Wrong"), .None)?
+            assert run(mut st, on("get", id)).item.get()?.link_title.is_none()
+            pasto.ingest.set_link(mut st, id, "https://example.com", .Some(" Example "), .Some(png(8, 8, 3)?))?
+            assert run(mut st, on("get", id)).item.get()?.link_title == .Some("Example")
+            assert run(mut st, on("thumbnail", id)).ok
+        }
+    }
+}
+
+test "copied files become percent-encoded addresses" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            std.sys.Fs.write("/a b#é.txt", b"x")?
+            std.sys.Fs.write("/c", b"yz")?
+            let r = run(mut st, pasto.protocol.Request { file_paths: .Some(["/a b#é.txt", "/c"]), ..cmd("addFiles") })
+            assert r.message == .Some("Added 2 file(s)") && got(r.item)?.preview == "2 files" && got(r.item)?.total_size_bytes == 3
+            assert pasto.DesktopControl.clipboard_text("text/uri-list") == .Some("file:///a%20b%23%C3%A9.txt\r\nfile:///c\r\n")
+            // The same files in another order are the same clip.
+            assert run(mut st, pasto.protocol.Request { file_paths: .Some(["/c", "/a b#é.txt"]), ..cmd("addFiles") }).item.get()?.id == got(r.item)?.id
+        }
+    }
+}
+
+test "settings are saved, checked and announced, and the drawer needs a UI" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            assert run(mut st, cmd("settingsGet")).settings.get()? == pasto.settings.defaults()
+            assert run(mut st, changes("{\"compactMode\":true}")?).settings.get()?.history_limit == .Some(500)
+            assert st.take_events() == ["settingsChanged"] && st.take_events().is_empty()
+            assert run(mut st, cmd("settingsGet")).settings.get()?.compact_mode == .Some(true)
+            assert !run(mut st, changes("{\"sortOrder\":\"Sideways\"}")?).ok
+            assert !run(mut st, cmd("settingsSet")).ok && !run(mut st, cmd("subscribe")).ok
+            assert run(mut st, cmd("openDrawer")).ok && run(mut st, cmd("closeDrawer")).ok
+            pasto.DesktopControl.set_ui_connected(false)
+            assert run(mut st, cmd("openDrawer")).error == .Some("Pasto's drawer is not running; start pasto-ui to open it")
+            let s = run(mut st, cmd("status")).status.get()?
+            assert s.app_running && s.compact_mode && s.store_path == "/data/pasto.sqlite" && s.item_count == 0
+        }
+    }
+}

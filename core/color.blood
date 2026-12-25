@@ -27,7 +27,7 @@ pub fn Rgba.hex(c: Rgba) -> str {
 }
 
 priv fn push_hex(mut out: str, digit: u64) {
-    out.push_byte(std.text.ascii_upper(std.enc.hex_digit_lower(digit)))
+    out.push_byte(std.text.ascii_upper(std.enc.hex_digit_lower(digit)) & 127)
 }
 
 /// `rgb(r, g, b)`, or `rgba(r, g, b, a)` when the colour isn't opaque.
@@ -56,15 +56,6 @@ pub fn Rgba.hsl_string(c: Rgba) -> str {
         if h < 0.0 { h += 360.0 }
     }
     "hsl(${h.round().to_u64()}, ${(s * 100.0).round().to_u64()}%, ${(l * 100.0).round().to_u64()}%)"
-}
-
-/// Whether white text reads better than dark text on this colour.
-pub fn Rgba.prefers_light_foreground(c: Rgba) -> bool {
-    0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue) < 0.48
-}
-
-priv fn linear(x: f64) -> f64 {
-    if x <= 0.03928 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
 }
 
 /// The colour `raw` spells, when that's all it holds. Trailing semicolons are fine.

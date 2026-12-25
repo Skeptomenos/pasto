@@ -1,0 +1,100 @@
+/// Running the desktop's command-line tools: found on `PATH`, given arguments as a list, and fed
+/// through standard input, never through a shell.
+namespace pasto.platform.linux
+
+const SECOND: u64 = 1_000_000_000
+
+/// Where the tools are.
+pub shareable service Toolbox {
+    /// The full path of `name`, or `None` when it isn't installed.
+    fn find(name: str) -> Option<str>;
+    /// Whether this is a Wayland session.
+    fn on_wayland() -> bool;
+}
+
+/// Looks along `path`, which is `$PATH`. `display` is `$WAYLAND_DISPLAY`.
+pub layer ToolsOn(path: str, display: Option<str>): Toolbox needs { std.sys.Fs } {
+    fn find(name: str) -> Option<str> { look_along(path, name) }
+    fn on_wayland() -> bool { (display ?? "") != "" }
+}
+
+priv fn look_along(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path.split(":") {
+        if !dir.starts_with("/") { continue }
+        let path = std.path.join(dir, name)
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) {
+            if st.mode.to_u32() & 0o170000 == 0o100000 && st.mode.to_u32() & 0o111 != 0 { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// What a tool said and whether it succeeded.
+pub struct Said {
+    pub ok: bool,
+    pub out: Vec<u8>,
+    /// It said more than `limit`, so it was stopped.
+    pub cut: bool,
+}
+
+pub fn Said.text(s: Said) -> str { std.text.from_utf8_lossy(s.out) }
+
+/// Runs `name` with `input` on its standard input. `None` means it's missing, couldn't start or took
+/// longer than `seconds`.
+pub fn run(name: str, args: Vec<str>, input: [u8], limit: u64, seconds: u64) -> Option<Said>
+    needs { Toolbox, std.sys.Process }
+{
+    let cmd = std.sys.command(Toolbox.find(name)?)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, seconds * SECOND)
+    (try finish(cmd, input, limit)).ok()
+}
+
+priv fn finish(cmd: std.sys.Command, input: [u8], limit: u64) -> Said needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    let out = std.bytes.Bytes.new()
+    let read = try exchange(mut child, input, limit, mut out)
+    match read {
+        .Ok(true) => {
+            let exit = std.sys.IoChild.close_exit(move child)?
+            Said { ok: exit == .Code(0), out: out.view_of().to_vec(), cut: false }
+        },
+        .Ok(false) => {
+            std.sys.IoChild.abort(move child)
+            Said { ok: true, out: out.view_of().to_vec(), cut: true }
+        },
+        .Err(e) => {
+            std.sys.IoChild.abort(move child)
+            fail e.clone()
+        },
+    }
+}
+
+/// Feeds the child and reads its answer. `false` means it went over `limit`.
+priv fn exchange(mut child: std.sys.IoChild, input: [u8], limit: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    // A program that stops reading early may still have a useful answer.
+    std.sys.IoChild.write_all(mut child, input) ?? ()
+    std.sys.IoChild.close_stdin(mut child)
+    while std.sys.IoChild.read_stdout_some(mut child, mut out)? > 0 { if out.len() > limit { return false } }
+    true
+}
+
+/// Runs a tool that stays behind to serve what it was given, as `wl-copy` does, so its output can't
+/// be waited for. Returns whether it started well.
+pub fn hand_over(name: str, args: Vec<str>, input: [u8]) -> bool needs { Toolbox, std.sys.Process } {
+    let .Some(path) = Toolbox.find(name) else { return false }
+    let cmd = std.sys.command(path)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 5 * SECOND)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Null
+    options.stderr = .Null
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let fed = try std.sys.IoChild.write_all(mut child, input)
+        std.sys.IoChild.close_stdin(mut child)
+        std.sys.IoChild.close_exit(move child)? == .Code(0) && fed.is_ok()
+    } catch { std.sys.IoError { .. } => false }
+}

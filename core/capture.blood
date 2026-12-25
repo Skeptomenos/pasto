@@ -1,0 +1,117 @@
+/// Getting clips, and what's found out about them, to the daemon. Slow or risky work runs in helpers:
+/// this same program, started again by the daemon or by `wl-paste`, which reports over the socket.
+namespace pasto.capture
+
+/// What a helper sends. `token` is the daemon's own, so helpers left over from an earlier daemon are
+/// ignored.
+@derive(std.Json)
+pub struct Report {
+    @std.Json(rename: "command") pub command: str,
+    @std.Json(rename: "token") pub token: str,
+    /// The item it's about.
+    @std.Json(rename: "id", omit_empty: true) pub id: Option<str> = .None,
+    @std.Json(rename: "url", omit_empty: true) pub url: Option<str> = .None,
+    @std.Json(rename: "title", omit_empty: true) pub title: Option<str> = .None,
+    /// Text recognised in a picture.
+    @std.Json(rename: "text", omit_empty: true) pub text: Option<str> = .None,
+    /// A link's picture, in base64.
+    @std.Json(rename: "picture", omit_empty: true) pub picture: Option<str> = .None,
+    @std.Json(rename: "formats", omit_empty: true) pub formats: Option<Vec<Part>> = .None,
+    @std.Json(rename: "app", omit_empty: true) pub app: Option<App> = .None,
+}
+
+@derive(std.Json)
+pub struct Part {
+    @std.Json(rename: "mime") pub mime: str,
+    @std.Json(rename: "data") pub data: str,
+}
+
+@derive(std.Json)
+pub struct App {
+    @std.Json(rename: "id", default: true, omit_empty: true) pub id: Option<str>,
+    @std.Json(rename: "name", default: true, omit_empty: true) pub name: Option<str>,
+    @std.Json(rename: "path", default: true, omit_empty: true) pub path: Option<str>,
+}
+
+/// A new clip, from `capture-event`.
+pub const CLIP: str = "internalClip"
+/// Asks for the picture to read, from `enrich`.
+pub const PICTURE: str = "internalPicture"
+/// What `enrich` found.
+pub const FOUND: str = "internalFound"
+/// Says that `pasto import-legacy` changed the store. Needs no token.
+pub const IMPORTED: str = "internalImported"
+
+pub fn from_base64(text: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] }
+
+pub fn Part.of(f: pasto.Format) -> Part { Part { mime: f.mime.clone(), data: pasto.text.base64(f.data) } }
+
+pub fn Part.format(p: Part) -> pasto.Format { pasto.Format { mime: p.mime.clone(), data: from_base64(p.data) } }
+
+/// Sends `report` to the daemon and answers its reply.
+pub fn tell(socket: str, report: Report) -> pasto.protocol.Response
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { pasto.server.ClientError }
+{
+    let reply = pasto.server.send_line(socket, std.json.encode<Report>(report))?
+    (try std.json.decode<pasto.protocol.Response>(reply)).ok() ?? pasto.server.failure("")
+}
+
+/// Remembers what Pasto last put on the clipboard. `wl-copy` offers a single type, so there's no
+/// room for a mark as on macOS; the watcher's next clip is compared with this instead.
+pub shareable service OwnWrites {
+    fn note(data: [u8]);
+    /// Whether one of `formats` is what Pasto just wrote. Answers so once: copying the same thing
+    /// again in another app counts as a new copy.
+    fn take(formats: [pasto.Format]) -> bool;
+}
+
+pub layer OwnWrites.Live: OwnWrites {
+    let last: Shared<Mutex<Option<Vec<u8>>>> = Shared.new_mutex<Option<Vec<u8>>>(.None)
+
+    fn note(data: [u8]) {
+        let kept = data.to_vec()
+        last.with_mutex { mut l => { l = .Some(kept) } }
+    }
+    fn take(formats: [pasto.Format]) -> bool {
+        last.with_mutex { mut l =>
+            let .Some(mine) = l.clone() else { return false }
+            l = .None
+            for f in formats { if f.data == mine { return true } }
+            false
+        }
+    }
+}
+
+/// The clip that `formats` make up.
+pub fn clip_of(formats: Vec<pasto.Format>, source: Option<pasto.store.SourceApp>) -> pasto.ingest.Clip needs { std.sys.Fs } {
+    let clip = pasto.ingest.Clip { source: source.clone() }
+    for f in formats {
+        if f.mime == pasto.kind.URI_LIST {
+            clip.files = existing_files(std.text.from_utf8_lossy(f.data))
+        } else if f.mime.starts_with("image/") {
+            clip.images.push(f.clone())
+        } else if f.mime == pasto.kind.PLAIN {
+            clip.text = .Some(std.text.from_utf8_lossy(f.data))
+        } else if f.mime == pasto.kind.HTML {
+            clip.html = .Some(f.data.clone())
+        } else if f.mime == pasto.kind.RTF {
+            clip.rtf = .Some(f.data.clone())
+        }
+    }
+    clip
+}
+
+/// The local files in a `text/uri-list` that exist.
+priv fn existing_files(list: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in list.lines() {
+        let .Ok(rest) = try std.text.strip_prefix(line.trim(), "file://") else { continue }
+        // What's before the first slash is a host name, which is empty or this machine.
+        let at = std.text.find(rest, "/") ?? rest.len()
+        let path = ""
+        if (try std.url.decode_segment(rest[at..], mut path)).is_err() { continue }
+        if path.starts_with("/") && (try std.sys.Fs.exists(path)) is .Ok(true) { out.push(path) }
+    }
+    out
+}
+

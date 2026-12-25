@@ -1,0 +1,72 @@
+/// The colour behind an app's cards: a chosen one for well-known apps, or the main colour of its icon.
+namespace pasto.platform
+
+const KNOWN: [(str, str); 41] = [
+    ("com.apple.Safari", "#0A84FF"), ("com.apple.SafariTechnologyPreview", "#5E5CE6"), ("com.apple.mail", "#1A8CFF"),
+    ("com.apple.Notes", "#EEB516"), ("com.apple.MobileSMS", "#32C759"), ("com.apple.Maps", "#34C759"), ("com.apple.Photos", "#F23B3B"),
+    ("com.apple.Music", "#FA2D55"), ("com.apple.podcasts", "#AF52DE"), ("com.apple.iBooksX", "#F5821F"), ("com.apple.finder", "#007AFF"),
+    ("com.apple.dt.Xcode", "#147EFB"), ("com.apple.Terminal", "#2C2C2E"), ("com.apple.iCal", "#FF3B30"), ("com.apple.reminders", "#007AFF"),
+    ("com.apple.Preview", "#0A84FF"), ("com.apple.TextEdit", "#5856D6"), ("com.apple.iWork.Pages", "#F5821F"),
+    ("com.apple.iWork.Numbers", "#30D158"), ("com.apple.iWork.Keynote", "#0A84FF"), ("com.apple.Dictionary", "#D9383A"),
+    ("com.google.Chrome", "#EA4335"), ("company.thebrowser.Browser", "#5856D6"), ("org.mozilla.firefox", "#FF7139"),
+    ("com.brave.Browser", "#FB542B"), ("com.microsoft.VSCode", "#007ACC"), ("com.todesktop.230313mzl4w4u92", "#252529"),
+    ("dev.zed.Zed", "#0A84FF"), ("com.mitchellh.ghostty", "#2B2D38"), ("com.googlecode.iterm2", "#24292E"),
+    ("dev.warp.Warp-Stable", "#3B4252"), ("com.tinyspeck.slackmacgap", "#611F69"), ("com.hnc.Discord", "#5865F2"),
+    ("com.figma.Desktop", "#F24E1E"), ("com.bohemiancoding.sketch3", "#FDB300"), ("notion.id", "#2F2F2F"), ("com.linear", "#5E6AD2"),
+    ("md.obsidian", "#7C3AED"), ("com.spotify.client", "#1DB954"), ("ru.keepcoder.Telegram", "#24A1DE"),
+    ("net.whatsapp.WhatsApp", "#25D366"),
+]
+
+/// The chosen colour of the app with this identifier.
+pub fn known_color(id: str) -> Option<str> {
+    for k in KNOWN { if k.0 == id { return .Some(k.1.clone()) } }
+    .None
+}
+
+/// Nearly black, for icons that are mostly dark.
+const DARK: str = "#28282C"
+const BINS: u64 = 12
+
+@derive(Copy)
+priv struct Bin { weight: f64, r: f64, g: f64, b: f64 }
+
+/// The strongest colour of a PNG icon, darkened if white text wouldn't show on it. `None` when it has
+/// no colour to speak of.
+pub fn icon_color(png: [u8]) -> Option<str> {
+    let icon = (try image.decode(png, image.Caps { max_pixels: 1_048_576 })).ok()?
+    let bins: Vec<Bin> = Vec.filled(BINS, Bin { weight: 0.0, r: 0.0, g: 0.0, b: 0.0 })
+    let dark: u64 = 0
+    let solid: u64 = 0
+    let at: u64 = 0
+    while at + 3 < icon.pixels.len() {
+        let c = pasto.color.Rgba { red: part(icon.pixels[at]), green: part(icon.pixels[at + 1]), blue: part(icon.pixels[at + 2]), alpha: part(icon.pixels[at + 3]) }
+        at += 4
+        if c.alpha <= 0.5 { continue }
+        solid += 1
+        let high = std.num.max(c.red, std.num.max(c.green, c.blue))
+        let delta = high - std.num.min(c.red, std.num.min(c.green, c.blue))
+        if high < 0.28 { dark += 1 }
+        // White and grey belong to the icon's background.
+        let saturation = if high > 0.0 { delta / high } else { 0.0 }
+        if saturation < 0.22 || high < 0.22 { continue }
+        let sixth = if high == c.red { (c.green - c.blue) / delta } else if high == c.green { (c.blue - c.red) / delta + 2.0 } else { (c.red - c.green) / delta + 4.0 }
+        let turned = if sixth < 0.0 { sixth + 6.0 } else { sixth }
+        let bin = std.num.min((turned * 2.0).to_u64(), BINS - 1)
+        let weight = saturation * (0.4 + 0.6 * high)
+        let b = bins[bin]
+        bins[bin] = Bin { weight: b.weight + weight, r: b.r + c.red * weight, g: b.g + c.green * weight, b: b.b + c.blue * weight }
+    }
+    let best = bins[0]
+    for b in bins { if b.weight > best.weight { best = b } }
+    // The Swift app asks for 1.5 out of 24 x 24 pixels.
+    if best.weight > 1.5 * (icon.pixels.len() / 4).to_f64() / 576.0 {
+        let r = best.r / best.weight
+        let g = best.g / best.weight
+        let b = best.b / best.weight
+        let dim = if 0.299 * r + 0.587 * g + 0.114 * b > 0.76 { 0.82 } else { 1.0 }
+        return .Some((pasto.color.Rgba { red: r * dim, green: g * dim, blue: b * dim, alpha: 1.0 }).hex())
+    }
+    if solid > 0 && dark.to_f64() / solid.to_f64() > 0.35 { .Some(DARK.clone()) } else { .None }
+}
+
+priv fn part(v: u8) -> f64 { v.to_f64() / 255.0 }

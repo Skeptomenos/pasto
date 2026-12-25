@@ -1,0 +1,91 @@
+/// The daemon's own work, over a real database in memory. Its helpers are `/bin/true`.
+namespace pasto.daemon_tests
+
+priv layer OneClip: pasto.platform.Capture {
+    let waiting: Shared<Mutex<bool>> = Shared.new_mutex<bool>(true)
+
+    fn start() {}
+    fn poll(_settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip> {
+        let first = waiting.with_mutex { mut w => std.mem.replace(mut w, false) }
+        if first { .Some(pasto.ingest.Clip { text: .Some("polled") }) } else { .None }
+    }
+    fn interval() -> u64 { 500_000_000 }
+}
+
+priv layer NoQueue: pasto.platform.PasteQueue {
+    fn run_due() -> Option<u64> fails { pasto.DesktopError } { .None }
+}
+
+priv bundle Base = {
+    std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Stdio.Null,
+    pasto.Images.Native, pasto.Desktop.Memory, pasto.capture.OwnWrites.Live, pasto.platform.linux.Silent,
+}
+
+priv fn report(command: str, token: str) -> pasto.capture.Report { pasto.capture.Report { command: command.clone(), token: token.clone() } }
+
+/// Sends a helper's report.
+priv fn tell(r: pasto.capture.Report) -> pasto.protocol.Response needs { pasto.server.Chores } {
+    pasto.server.Chores.internal(r.command, std.json.encode<pasto.capture.Report>(r)) ?? pasto.server.failure("not internal")
+}
+
+priv fn listed() -> Vec<pasto.protocol.Item> needs { pasto.server.Backend } { pasto.server.Backend.run(pasto.cli.request("list")).items ?? [] }
+
+test "clips and lookups reach the history, with an event each" {
+    provide { Base, NoQueue, OneClip, sql.sqlite.Memory, pasto.server.Hub = pasto.server.Hub.Live } {
+        pasto.store.init()?
+        provide { pasto.daemon.Core("/bin/true", "/s", "key", "/d", "/h") } {
+            let wait = pasto.server.Chores.run_due()
+            assert wait <= 500_000_000
+            assert listed()[0].text_content == .Some("polled")
+            assert pasto.server.Hub.take() == ["itemsChanged"]
+
+            let clip = report(pasto.capture.CLIP, "key")
+            clip.formats = .Some([pasto.capture.Part.of(pasto.commands.plain("https://example.com/a"))])
+            clip.app = .Some(pasto.capture.App { id: .Some("firefox"), name: .Some("Firefox"), path: .None })
+            assert tell(clip).ok
+            let link = listed()[0].clone()
+            assert link.kind == "link" && link.source_app_name == .Some("Firefox")
+
+            let found = report(pasto.capture.FOUND, "key")
+            found.id = .Some(link.id.clone())
+            found.url = .Some("https://example.com/a")
+            found.title = .Some("An example")
+            assert tell(found).ok
+            assert listed()[0].link_title == .Some("An example")
+
+            let stale = report(pasto.capture.CLIP, "other")
+            stale.formats = clip.formats.clone()
+            assert !tell(stale).ok
+            assert listed().len() == 2
+            assert pasto.server.Chores.internal("list", "{}").is_none()
+        }
+    }
+}
+
+test "Pasto's own copies aren't captured, and helpers can fetch a picture" {
+    provide { Base, NoQueue, OneClip, sql.sqlite.Memory, pasto.server.Hub = pasto.server.Hub.Live } {
+        pasto.store.init()?
+        provide { pasto.daemon.Core("/bin/true", "/s", "key", "/d", "/h") } {
+            pasto.capture.OwnWrites.note(std.bytes.of_str("mine"))
+            let clip = report(pasto.capture.CLIP, "key")
+            clip.formats = .Some([pasto.capture.Part.of(pasto.commands.plain("mine"))])
+            assert tell(clip).ok && listed().is_empty()
+            assert tell(clip).ok && listed().len() == 1
+
+            let png = pasto.platform_testkit.hello_png()
+            clip.formats = .Some([pasto.capture.Part.of(pasto.Format { mime: "image/png", data: png.clone() })])
+            assert tell(clip).ok
+            let ask = report(pasto.capture.PICTURE, "key")
+            ask.id = .Some(listed()[0].id.clone())
+            assert pasto.capture.from_base64(tell(ask).raw_image_base64 ?? "") == png
+            let words = report(pasto.capture.FOUND, "key")
+            words.id = ask.id.clone()
+            words.text = .Some("Hello Pasto 42")
+            assert tell(words).ok
+            assert listed()[0].ocr_text == .Some("Hello Pasto 42")
+            let _ = pasto.server.Hub.take()
+            assert pasto.server.Chores.internal(pasto.capture.IMPORTED, "").is_some()
+            assert pasto.server.Hub.take() == ["itemsChanged", "pinboardsChanged", "settingsChanged"]
+        }
+    }
+}

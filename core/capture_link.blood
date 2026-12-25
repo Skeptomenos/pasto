@@ -1,0 +1,189 @@
+/// The title and picture of a web page, fetched with `curl` and read from its `<head>`.
+namespace pasto.capture
+
+const MAX_PAGE: u64 = 1_048_576
+const MAX_PICTURE: u64 = 10_485_760
+const SECONDS: u64 = 8
+
+/// What was found out about an item. Anything that couldn't be had is left out.
+pub struct Found {
+    /// The words in a picture.
+    pub text: Option<str> = .None,
+    /// A link's title and picture.
+    pub title: Option<str> = .None,
+    pub picture: Option<Vec<u8>> = .None,
+}
+
+pub fn Found.is_empty(f: Found) -> bool { f.text.is_none() && f.title.is_none() && f.picture.is_none() }
+
+/// Looks up `url`, or reads the words in `picture` when there's no `url`.
+pub fn find_out(url: str, picture: [u8]) -> Found needs { pasto.platform.Reader, pasto.platform.linux.Toolbox, std.sys.Process } {
+    if url.is_empty() { Found { text: pasto.platform.Reader.recognize(picture) } } else { look_up(url) }
+}
+
+priv fn look_up(url: str) -> Found needs { pasto.platform.linux.Toolbox, std.sys.Process } {
+    let link = Found {}
+    let .Some(page) = fetch(url, MAX_PAGE) else { return link }
+    let html = std.text.from_utf8_lossy(page)
+    link.title = page_title(html)
+    if page_picture(html) is .Some(at) && (try std.url.resolve(url, at)) is .Ok(whole) {
+        link.picture = fetch(whole.href(), MAX_PICTURE)
+    }
+    link
+}
+
+/// The start of what `url` answers. Its address goes over standard input, because every user of the
+/// machine can see a program's arguments. `-q` ignores the user's own curl settings.
+priv fn fetch(url: str, limit: u64) -> Option<Vec<u8>> needs { pasto.platform.linux.Toolbox, std.sys.Process } {
+    let lower = url.lower()
+    if !lower.starts_with("http://") && !lower.starts_with("https://") { return .None }
+    for i in 0..url.len() { if url.byte(i) < 0x21 || url.byte(i) == 0x7F { return .None } }
+    let quoted = url.replace("\\", "\\\\").replace("\"", "\\\"")
+    let config = """
+        url = "$quoted"
+        silent
+        fail
+        location
+        compressed
+        max-redirs = 5
+        max-time = $SECONDS
+        proto = "=http,https"
+        proto-redir = "=http,https"
+        user-agent = "Mozilla/5.0 (compatible; LinkPreview/1.0)"
+
+        """
+    let said = pasto.platform.linux.run("curl", ["-q", "--globoff", "--config", "-"], std.bytes.of_str(config), limit, SECONDS + 2)?
+    if !said.ok || said.out.is_empty() { return .None }
+    if said.cut && limit == MAX_PICTURE { .None } else { .Some(said.out) }
+}
+
+/// What the page calls itself when it's shared, or else its `<title>`.
+pub fn page_title(html: str) -> Option<str> {
+    if meta(html, "og:title") is .Some(t) { return .Some(t) }
+    let lower = std.text.ascii_lower_str(html)
+    let open = std.text.find(lower, "<title") ?? return .None
+    let start = open + (std.text.find(lower[open..], ">") ?? return .None) + 1
+    let len = std.text.find(lower[start..], "</title") ?? return .None
+    tidy(html[start..start + len])
+}
+
+/// The address of the picture a page is shared with, which may be relative to the page.
+pub fn page_picture(html: str) -> Option<str> { if meta(html, "og:image") is .Some(at) { .Some(at) } else { meta(html, "twitter:image") } }
+
+/// The `content` of the `<meta>` tag called `name`.
+priv fn meta(html: str, name: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(html)
+    let at: u64 = 0
+    while (try std.text.find(lower[at..], "<meta")) is .Ok(step) {
+        let start = at + step + 5
+        let end = start + (tag_length(html[start..]) ?? return .None)
+        let tag = html[start..end]
+        let called = attribute(tag, "property") ?? attribute(tag, "name") ?? ""
+        if std.text.eq_fold(called, name) { return tidy(attribute(tag, "content") ?? "") }
+        at = end
+    }
+    .None
+}
+
+/// How far the tag goes, minding `>` inside quotes.
+priv fn tag_length(rest: str) -> Option<u64> {
+    let quote: u8 = 0
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == '>' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The value of `name` in the inside of a tag.
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let i: u64 = 0
+    let n = tag.len()
+    while i < n {
+        while i < n && (is_space(tag.byte(i)) || tag.byte(i) == '/') { i += 1 }
+        let from = i
+        while i < n && !is_space(tag.byte(i)) && tag.byte(i) != '=' { i += 1 }
+        let key = tag[from..i].clone()
+        while i < n && is_space(tag.byte(i)) { i += 1 }
+        let value = ""
+        if i < n && tag.byte(i) == '=' {
+            i += 1
+            while i < n && is_space(tag.byte(i)) { i += 1 }
+            if i < n && (tag.byte(i) == '"' || tag.byte(i) == '\'') {
+                let quote = tag.byte(i)
+                let start = i + 1
+                i = start
+                while i < n && tag.byte(i) != quote { i += 1 }
+                value = tag[start..i].clone()
+                i += 1
+            } else {
+                let start = i
+                while i < n && !is_space(tag.byte(i)) { i += 1 }
+                value = tag[start..i].clone()
+            }
+        }
+        if std.text.eq_fold(key, name) { return .Some(value) }
+        if i == from { i += 1 }
+    }
+    .None
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+/// Text with its character references read and its white space on one line. `None` when that's blank.
+priv fn tidy(raw: str) -> Option<str> {
+    let words: Vec<str> = []
+    for w in unescape(raw).split_whitespace() { words.push(w.clone()) }
+    if words.is_empty() { .None } else { .Some(std.text.join(words, " ")) }
+}
+
+const NAMED: [(str, str); 16] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "),
+    ("ndash", "–"), ("mdash", "—"), ("hellip", "…"), ("lsquo", "‘"), ("rsquo", "’"),
+    ("ldquo", "“"), ("rdquo", "”"), ("middot", "·"), ("copy", "©"), ("raquo", "»"),
+]
+
+priv fn unescape(raw: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while (try std.text.find(raw[at..], "&")) is .Ok(step) {
+        let amp = at + step
+        out.push(raw[at..amp])
+        let end = std.text.find(raw[amp..], ";") ?? 0
+        let found: Option<str> = if end > 1 && end < 12 { character(raw[amp + 1..amp + end]) } else { .None }
+        if found is .Some(c) {
+            out.push(c)
+            at = amp + end + 1
+        } else {
+            out.push("&")
+            at = amp + 1
+        }
+    }
+    out.push(raw[at..])
+    out
+}
+
+/// The character that a reference such as `amp`, `#39` or `#x2019` names.
+priv fn character(name: str) -> Option<str> {
+    for n in NAMED { if n.0 == name { return .Some(n.1.clone()) } }
+    if !name.starts_with("#") { return .None }
+    let hex = name.starts_with("#x") || name.starts_with("#X")
+    let base: u32 = if hex { 16 } else { 10 }
+    let code: u32 = 0
+    let first: u64 = if hex { 2 } else { 1 }
+    for i in first..name.len() {
+        let c = name.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+        if digit.to_u32() >= base || code > 0x10FFFF { return .None }
+        code = code * base + digit.to_u32()
+    }
+    let bytes: Vec<u8> = Vec.filled(4, 0)
+    let len = std.bytes.encode_utf8_at(mut bytes, 0, code) ?? return .None
+    if code == 0 { .None } else { (try std.text.from_utf8_slice(bytes[0..len])).ok() }
+}

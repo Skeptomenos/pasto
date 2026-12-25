@@ -39,6 +39,8 @@ test "the tool list is valid JSON with all eight tools" {
         let names: Vec<str> = []
         while tools.next_elem()? is .Some(t) { names.push(t.field("name")?.as_str()?) }
         assert names == ["clipboard_status", "clipboard_list", "clipboard_search", "clipboard_get", "clipboard_add", "clipboard_copy", "pinboard_manage", "paste_stack"]
+        // Over standard input every message is one line.
+        assert !reply.contains("\n")
     }
 }
 

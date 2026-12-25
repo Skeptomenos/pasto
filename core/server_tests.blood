@@ -53,6 +53,12 @@ priv fn finish(mut s: pasto.server.Server, mut p: Peer) -> str
     p.text()
 }
 
+/// The port in the address where `s` serves MCP.
+priv fn port_of(s: pasto.server.Server) -> u16 fails { std.Malformed, std.Overflow } {
+    let url = s.mcp_url() ?? ""
+    std.num.parse_u16(url.replace("/mcp", "").split(":")[2])?
+}
+
 /// Lets the server run for a moment.
 priv fn settle(mut s: pasto.server.Server)
     needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, pasto.server.Backend, pasto.server.Hub, pasto.server.Chores }
@@ -118,6 +124,8 @@ test "subscribers hear about changes, and the drawer needs one" {
         let p = join(path)?
         p.say("{\"command\":\"addText\",\"text\":\"hi\"}\n")?
         let _ = finish(mut s, mut p)?
+        pasto.server.Hub.emit("itemsChanged")
+        pasto.server.Hub.emit("itemsChanged")
         let quiet = join(path)?
         quiet.say("{\"command\":\"list\"}\n")?
         let _ = finish(mut s, mut quiet)?
@@ -134,9 +142,9 @@ test "MCP over HTTP, with its URL in the status" {
         let s = pasto.server.Server.new()?
         defer s.close()
         s.add_http(pasto.mcp.Endpoint { host: "127.0.0.1", port: 0 })?
-        assert s.http_port() > 0
-        assert s.mcp_url() == .Some("http://127.0.0.1:${s.http_port()}/mcp")
-        let p = join_http(s.http_port())?
+        let port = port_of(s)?
+        assert port > 0 && s.mcp_url() == .Some("http://127.0.0.1:$port/mcp")
+        let p = join_http(port)?
         p.say("POST /mcp HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 40\r\n\r\n")?
         settle(mut s)?
         p.say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")?
@@ -188,7 +196,7 @@ test "a busy MCP port is reported and never shared" {
         first.add_http(pasto.mcp.Endpoint { host: "0.0.0.0", port: 0 })?
         let second = pasto.server.Server.new()?
         defer second.close()
-        let r = try second.add_http(pasto.mcp.Endpoint { host: "127.0.0.1", port: first.http_port() })
+        let r = try second.add_http(pasto.mcp.Endpoint { host: "127.0.0.1", port: port_of(first)? })
         assert r is .Err(e) && e.kind == .Other(std.os.EADDRINUSE)
         assert second.mcp_url().is_none()
     }

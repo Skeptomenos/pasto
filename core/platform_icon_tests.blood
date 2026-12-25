@@ -1,0 +1,24 @@
+namespace pasto.platform_icon_tests
+
+/// An icon of one colour, with a white border as wide as `border`.
+priv fn icon(rgba: [u8; 4], border: u64) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for y in 0..24 {
+        for x in 0..24 {
+            let edge = x < border || y < border || x >= 24 - border || y >= 24 - border
+            for b in rgba { pixels.push(if edge { 255 } else { b }) }
+        }
+    }
+    image.png_encode(image.Image { w: 24, h: 24, pixels })?
+}
+
+test "an icon's main colour is found, and darkened when it's too light for white text" {
+    assert pasto.platform.icon_color(icon([200, 30, 40, 255], 4)?) == .Some("#C81E28")
+    assert pasto.platform.icon_color(icon([255, 255, 0, 255], 0)?) == .Some("#D1D100")
+    assert pasto.platform.icon_color(icon([20, 20, 22, 255], 0)?) == .Some("#28282C")
+    assert pasto.platform.icon_color(icon([240, 240, 240, 255], 0)?).is_none()
+    assert pasto.platform.icon_color(icon([200, 30, 40, 0], 0)?).is_none()
+    assert pasto.platform.icon_color([1, 2, 3]).is_none()
+    assert pasto.platform.known_color("com.apple.Safari") == .Some("#0A84FF")
+    assert pasto.platform.known_color("org.example").is_none()
+}

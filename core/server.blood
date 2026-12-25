@@ -167,19 +167,16 @@ priv fn Server.apply_settings(mut s: Server, now: pasto.protocol.Settings) needs
 
 /// Why MCP isn't served, for the daemon's log.
 priv fn http_off(port: u16, kind: std.sys.IoKind) -> str {
-    let why = if kind is .Other(code) && code == std.os.EADDRINUSE {
-        "another program, perhaps another Pasto, already uses port $port"
-    } else {
-        "port $port: ${kind.message()}"
-    }
-    "pasto: MCP over HTTP is off: $why. Everything else works; choose another port in Settings to turn it on."
+    "pasto: MCP over HTTP is off on port $port: ${port_trouble(kind)}. Everything else works; choose another port in Settings to turn it on."
+}
+
+/// Why a port can't be used.
+pub fn port_trouble(kind: std.sys.IoKind) -> str {
+    if kind is .Other(code) && code == std.os.EADDRINUSE { "another program, perhaps another Pasto, already uses it" } else { kind.message() }
 }
 
 /// Where MCP is served, when it is.
 pub fn Server.mcp_url(s: Server) -> Option<str> { if s.http.is_some() { .Some(s.endpoint.url()) } else { .None } }
-
-/// The port MCP is served on.
-pub fn Server.http_port(s: Server) -> u16 { s.endpoint.port }
 
 /// Serves until a signal asks the program to stop.
 pub fn Server.run(mut s: Server)
@@ -366,14 +363,13 @@ priv fn put_line(mut out: std.bytes.Bytes, line: str) {
     out.push_byte('\n')
 }
 
-/// Runs one request and queues the events it causes.
+/// Runs one request.
 priv fn Server.respond(mut s: Server, request: pasto.protocol.Request, line: str) -> pasto.protocol.Response
     needs { std.sys.Net, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
 {
     if Chores.internal(request.command, line) is .Some(answer) { return answer }
     let response = Backend.run(request)
     if !response.ok { return response }
-    for event in events_of(request) { Hub.emit(event) }
     if request.command == "settingsSet" && response.settings is .Some(now) { s.apply_settings(now) }
     if response.status is .Some(status) {
         response.status = .Some(pasto.protocol.Status { mcp_http_endpoint: s.mcp_url(), ..status.clone() })
@@ -381,11 +377,10 @@ priv fn Server.respond(mut s: Server, request: pasto.protocol.Request, line: str
     response
 }
 
-/// Runs MCP requests through the server, so they cause events and see live status too.
-priv layer Backend.Through(url: Option<str>): Backend needs { Backend, Hub } {
+/// Runs MCP requests, which see live status too.
+priv layer Backend.Through(url: Option<str>): Backend needs { Backend } {
     fn run(request: pasto.protocol.Request) -> pasto.protocol.Response {
         let response = Backend.run(request)
-        if response.ok { for event in events_of(request) { Hub.emit(event) } }
         if response.status is .Some(status) {
             response.status = .Some(pasto.protocol.Status { mcp_http_endpoint: url.clone(), ..status.clone() })
         }

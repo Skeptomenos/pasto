@@ -1,0 +1,99 @@
+/// What the daemon and its helpers ask of the desktop beyond `pasto.Clipboard` and `pasto.Paste`.
+/// Each platform answers in files of its own; tests use `Bench`.
+namespace pasto.platform
+
+/// Notices what other apps copy.
+pub service Capture {
+    /// Starts noticing. Clips from before are left alone.
+    fn start();
+    /// Looks for a new clip that `settings` allows. A platform whose clips arrive another way
+    /// answers `None` and only looks after itself.
+    fn poll(settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip>;
+    /// How long until the next `poll` is worth making, in nanoseconds.
+    fn interval() -> u64;
+    /// Whether the clip a helper reports now was there before capture started, so it's left alone.
+    fn is_leftover() -> bool { false }
+}
+
+/// The parts of `pasto.Paste`, one step at a time, so the daemon never waits for them.
+pub shareable service Typist {
+    fn blocked() -> Option<pasto.PasteBlock>;
+    fn find_app(query: str) -> Option<str>;
+    /// Brings `target` to the front. `true` means it's there, or gone; `false`, to look again soon.
+    fn focus(target: str) -> bool;
+    /// Types the paste shortcut into the window in front.
+    fn type_paste() fails { pasto.DesktopError };
+}
+
+/// Reads the text in pictures. `None` means it can't.
+pub service Reader {
+    fn recognize(picture: [u8]) -> Option<str>;
+}
+
+/// Plays the sound that confirms a capture, where the platform has one.
+pub service Chime {
+    fn play();
+}
+
+const MS: u64 = 1_000_000
+/// How often, and how far apart, to look whether the target came to the front.
+const FOCUS_TRIES: u64 = 4
+const FOCUS_WAIT: u64 = 35_000_000
+
+/// Pastes at once, waiting where it has to. For commands that run without the daemon.
+pub layer PasteNow: pasto.Paste needs { Typist, std.sys.Clock } {
+    fn blocked() -> Option<pasto.PasteBlock> { Typist.blocked() }
+    fn find_app(query: str) -> Option<str> { Typist.find_app(query) }
+    fn send(target: Option<str>) fails { pasto.DesktopError } {
+        let job = Job { target: target.clone(), due: 0, tries: FOCUS_TRIES }
+        if target is .Some(app) { let _ = Typist.focus(app) }
+        std.sys.Clock.sleep(std.time.millis(pasto.PASTE_DELAY_MS.to_i64()))
+        while !ready(mut job) { std.sys.Clock.sleep(std.time.millis(35)) }
+        Typist.type_paste()?
+    }
+}
+
+priv struct Job { target: Option<str>, due: u64, tries: u64 }
+
+/// Whether the target is in front, or it's no use waiting longer.
+priv fn ready(mut job: Job) -> bool needs { Typist } {
+    let .Some(app) = job.target.clone() else { return true }
+    if job.tries == 0 || Typist.focus(app) { return true }
+    job.tries -= 1
+    false
+}
+
+/// Runs the pastes that `PasteLater` put off.
+pub service PasteQueue {
+    /// Types what's due and returns how long until the next one, if there is one.
+    fn run_due() -> Option<u64> fails { pasto.DesktopError };
+}
+
+/// Puts each paste off, so that the reply and the `closeDrawer` event go out first and the daemon
+/// keeps answering meanwhile.
+pub layer PasteLater: pasto.Paste, PasteQueue needs { Typist, std.sys.Clock } {
+    let jobs: Shared<Mutex<Vec<Job>>> = Shared.new_mutex<Vec<Job>>([])
+
+    fn blocked() -> Option<pasto.PasteBlock> { Typist.blocked() }
+    fn find_app(query: str) -> Option<str> { Typist.find_app(query) }
+    fn send(target: Option<str>) fails { pasto.DesktopError } {
+        if target is .Some(app) { let _ = Typist.focus(app) }
+        let job = Job { target: target.clone(), due: std.sys.Clock.now() + pasto.PASTE_DELAY_MS * MS, tries: FOCUS_TRIES }
+        jobs.with_mutex { mut all => all.push(job) }
+    }
+    fn run_due() -> Option<u64> fails { pasto.DesktopError } {
+        loop {
+            let next: Option<Job> = jobs.with_mutex { mut all => (try all.remove(0)).ok() }
+            let .Some(job) = next else { break .None }
+            let now = std.sys.Clock.now()
+            if job.due <= now && ready(mut job) {
+                Typist.type_paste()?
+                continue
+            }
+            if job.due <= now { job.due = now + FOCUS_WAIT }
+            let wait = job.due - now
+            jobs.with_mutex { mut all => all.insert(0, job) ?? () }
+            break .Some(wait)
+        }
+    }
+}

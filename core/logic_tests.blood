@@ -15,11 +15,10 @@ test "hex, rgb and hsl colours parse and format as in the Swift app" {
     assert indigo.hex() == "#5856D6"
     assert indigo.rgb_string() == "rgb(88, 86, 214)"
     assert indigo.hsl_string() == "hsl(241, 61%, 59%)"
-    assert indigo.prefers_light_foreground()
     let yellow = color("#FF0")?
-    assert yellow.hex() == "#FFFF00" && !yellow.prefers_light_foreground()
+    assert yellow.hex() == "#FFFF00"
     let coral = color("rgb(242, 59, 59)")?
-    assert coral.hex() == "#F23B3B" && coral.prefers_light_foreground()
+    assert coral.hex() == "#F23B3B"
     assert hex("hsl(120, 100%, 50%)") == "#00FF00"
 }
 

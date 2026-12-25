@@ -1,0 +1,127 @@
+/// The app in front, and typing into it.
+namespace pasto.platform.mac
+
+pub shareable extern service Session {
+    @objc_class("NSWorkspace") fn workspace_class() -> Obj
+    @objc_class("NSRunLoop") fn run_loop_class() -> Obj
+    @objc_class("NSDate") fn date_class() -> Obj
+    @objc_class("NSRunningApplication") fn app_class() -> Obj
+    @objc_class("NSSound") fn sound_class() -> Obj
+
+    @objc("sharedWorkspace") fn workspace(cls: Obj) -> Option<Obj>
+    @objc("frontmostApplication") fn front(workspace: Obj) -> Option<Obj>
+    @objc("runningApplications") fn running(workspace: Obj) -> Option<Obj>
+    @objc("runningApplicationWithProcessIdentifier:") fn app(cls: Obj, pid: i32) -> Option<Obj>
+    @objc("bundleIdentifier") fn bundle_id(app: Obj) -> Option<Obj>
+    @objc("localizedName") fn name(app: Obj) -> Option<Obj>
+    @objc("bundleURL") fn bundle_url(app: Obj) -> Option<Obj>
+    @objc("processIdentifier") fn pid(app: Obj) -> i32
+    @objc("activationPolicy") fn policy(app: Obj) -> i64
+    @objc("isActive") fn is_active(app: Obj) -> bool
+    @objc("activateWithOptions:") fn activate(app: Obj, options: u64) -> bool
+    @objc("icon") fn icon(app: Obj) -> Option<Obj>
+    @objc("CGImageForProposedRect:context:hints:") fn picture(image: Obj, mut rect: Rect, context: Option<Obj>, hints: Option<Obj>) -> Option<Obj>
+    @objc("soundNamed:") fn sound(cls: Obj, name: Obj) -> Option<Obj>
+    @objc("play") fn play(sound: Obj) -> bool
+
+    @objc("currentRunLoop") fn run_loop(cls: Obj) -> Option<Obj>
+    @objc("distantPast") fn past(cls: Obj) -> Option<Obj>
+    @objc("runMode:beforeDate:") fn run_once(run_loop: Obj, mode: Obj, until: Obj) -> bool
+
+    fn is_trusted() -> bool = "AXIsProcessTrusted"
+    fn event_source(state: i32) -> Option<Obj> = "CGEventSourceCreate"
+    fn key_event(source: Option<Obj>, key: u16, down: bool) -> Option<Obj> = "CGEventCreateKeyboardEvent"
+    fn set_flags(event: Obj, flags: u64) = "CGEventSetFlags"
+    fn post(tap: u32, event: Obj) = "CGEventPost"
+    fn cf_release(o: Obj) = "CFRelease"
+}
+
+/// The virtual key V, and ⌘ as the left key of that name.
+const V_KEY: u16 = 9
+const COMMAND: u64 = 0x100008
+const COMBINED_SESSION: i32 = 0
+const SESSION_TAP: u32 = 1
+const IGNORING_OTHER_APPS: u64 = 2
+const REGULAR_APP: i64 = 0
+
+/// Lets AppKit hear which app came to the front. A program without a running event loop keeps
+/// getting the first answer otherwise.
+priv fn catch_up() needs { Cocoa, Session } {
+    let caught: Option<bool> = try_run_loop()
+    let _ = caught
+}
+
+priv fn try_run_loop() -> Option<bool> needs { Cocoa, Session } {
+    let now = Session.run_loop(Session.run_loop_class())?
+    .Some(Session.run_once(now, ns_string("kCFRunLoopDefaultMode")?, Session.past(Session.date_class())?))
+}
+
+/// The app in front, without its colour. `None` when it's this program.
+pub fn front_app() -> Option<(pasto.store.SourceApp, i32)> needs { Cocoa, Session, std.sys.Process } {
+    catch_up()
+    let app = Session.front(Session.workspace(Session.workspace_class())?)?
+    let pid = Session.pid(app)
+    if pid.to_i64() == std.sys.Process.pid().to_i64() { return .None }
+    .Some((describe(app), pid))
+}
+
+priv fn describe(app: Obj) -> pasto.store.SourceApp needs { Cocoa, Session } {
+    let id: Option<str> = if Session.bundle_id(app) is .Some(s) { text_of(s) } else { .None }
+    let path: Option<str> = if Session.bundle_url(app) is .Some(u) && Cocoa.url_path(u) is .Some(p) { text_of(p) } else { .None }
+    let name: Option<str> = if Session.name(app) is .Some(n) { text_of(n) } else { .None }
+    if name.is_none() && path is .Some(p) { name = (try std.path.file_name(p)).ok() }
+    pasto.store.SourceApp { id, name: .Some(name ?? "Mac"), path }
+}
+
+/// A small PNG of the app's icon.
+pub fn icon_png(pid: i32) -> Option<Vec<u8>> needs { Cocoa, AppKit, Session } {
+    let icon = Session.icon(Session.app(Session.app_class(), pid)?)?
+    let rect = Rect { x: 0.0, y: 0.0, width: 24.0, height: 24.0 }
+    png_of_picture(Session.picture(icon, mut rect, .None, .None)?)
+}
+
+/// The process of the app whose name or identifier matches `query`, best match first.
+pub fn find_app(query: str) -> Option<i32> needs { Cocoa, Session } {
+    let needle = query.lower()
+    let part: Option<i32> = .None
+    for app in list_of(Session.running(Session.workspace(Session.workspace_class())?)) {
+        if Session.policy(app) != REGULAR_APP { continue }
+        let d = describe(app)
+        let name = (d.name ?? "").lower()
+        if name == needle || (d.id ?? "").lower() == needle { return .Some(Session.pid(app)) }
+        if part.is_none() && name.contains(needle) { part = .Some(Session.pid(app)) }
+    }
+    part
+}
+
+/// Brings `pid` to the front. Returns whether it's there already.
+pub fn focus(pid: i32) -> bool needs { Cocoa, Session } {
+    catch_up()
+    let .Some(app) = Session.app(Session.app_class(), pid) else { return true }
+    if Session.is_active(app) { return true }
+    let _ = Session.activate(app, IGNORING_OTHER_APPS)
+    false
+}
+
+/// Types ⌘V into the app in front.
+pub fn type_paste() -> bool needs { Session } {
+    let source = Session.event_source(COMBINED_SESSION)
+    let sent = true
+    for down in [true, false] {
+        let .Some(event) = Session.key_event(source, V_KEY, down) else {
+            sent = false
+            continue
+        }
+        Session.set_flags(event, COMMAND)
+        Session.post(SESSION_TAP, event)
+        Session.cf_release(event)
+    }
+    if source is .Some(s) { Session.cf_release(s) }
+    sent
+}
+
+/// Plays the system's `Tink` sound.
+pub fn play_tink() needs { Cocoa, Session } {
+    let .Some(name) = ns_string("Tink") else { return }
+    if Session.sound(Session.sound_class(), name) is .Some(sound) { let _ = Session.play(sound) }
+}

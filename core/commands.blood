@@ -1,0 +1,846 @@
+/// Runs every command of the socket contract except `subscribe`, which belongs to the server.
+namespace pasto.commands
+
+pub const ITEMS_CHANGED: str = "itemsChanged"
+pub const PINBOARDS_CHANGED: str = "pinboardsChanged"
+pub const STACK_CHANGED: str = "stackChanged"
+pub const SETTINGS_CHANGED: str = "settingsChanged"
+
+/// Something to look up for a new item without holding up the reply: a link's title and picture
+/// when there's a `url`, or else the text in an image.
+@derive(Eq, Show)
+pub struct Wanted {
+    pub id: str,
+    pub url: Option<str>,
+}
+
+/// What the core remembers between commands. Everything else is in the database.
+pub struct State {
+    /// `ipc` in the server, or `offline` in a command that opens the store by itself.
+    pub backend_mode: str,
+    pub paths: Paths,
+    /// Set this while the MCP server listens over HTTP.
+    pub mcp_http_endpoint: Option<str>,
+    pub stack: pasto.stack.Stack,
+    events: Vec<str>,
+    pub wanted: Vec<Wanted>,
+}
+
+/// Where things are, as absolute paths.
+pub struct Paths {
+    pub store: str,
+    pub socket: str,
+    /// What `~` stands for in the file paths clients send.
+    pub home: str,
+}
+
+pub fn State.new(backend_mode: str, paths: Paths) -> State {
+    State {
+        backend_mode: backend_mode.clone(),
+        paths: paths.clone(),
+        mcp_http_endpoint: .None,
+        stack: pasto.stack.Stack.new(),
+        events: [],
+        wanted: [],
+    }
+}
+
+/// Queues an event for subscribers, once until it's taken.
+pub fn State.note(mut s: State, event: str) {
+    if !s.events.contains(event) { s.events.push(event.clone()) }
+}
+
+/// The events to send to subscribers since the last call. Ask after every command and capture.
+pub fn State.take_events(mut s: State) -> Vec<str> { std.mem.take(mut s.events) }
+
+/// The lookups asked for since the last call. Give the results to `pasto.ingest.set_link` and
+/// `pasto.ingest.set_ocr`.
+pub fn State.take_wanted(mut s: State) -> Vec<Wanted> { std.mem.take(mut s.wanted) }
+
+/// Notes that items were deleted, and takes them off the Paste Stack.
+pub fn State.forget(mut s: State, deleted: Vec<str>) {
+    if deleted.is_empty() { return }
+    s.note(ITEMS_CHANGED)
+    s.note(PINBOARDS_CHANGED)
+    if s.stack.forget(deleted) { s.note(STACK_CHANGED) }
+}
+
+/// A command that can't be done, in the words the client shows.
+priv struct Refused {
+    message: str,
+}
+
+pub fn failure(message: str) -> pasto.protocol.Response {
+    pasto.protocol.Response { ok: false, error: .Some(message.clone()), ..empty() }
+}
+
+priv fn empty() -> pasto.protocol.Response {
+    pasto.protocol.Response {
+        ok: true, message: .None, error: .None, status: .None, item: .None, items: .None,
+        pinboard: .None, pinboards: .None, stack: .None, raw_image_base64: .None,
+        raw_data_base64: .None, raw_data_uti: .None, settings: .None,
+    }
+}
+
+priv fn done(message: str) -> pasto.protocol.Response {
+    pasto.protocol.Response { message: .Some(message.clone()), ..empty() }
+}
+
+/// Runs one command. Failures come back as a response with `ok: false`.
+pub fn execute(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, pasto.Images, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    try { dispatch(mut state, req)? } catch {
+        Refused { message } => failure(message),
+        pasto.DesktopError { message } => failure(message),
+        e => failure(pasto.store.query_error(e).message),
+    }
+}
+
+priv fn dispatch(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, pasto.Images, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Refused, pasto.DesktopError, sql.Error } {
+    match req.command {
+        "status" => pasto.protocol.Response { status: .Some(status_dto(state)?), ..empty() },
+        "list" | "search" => list(req)?,
+        "get" => get(req)?,
+        "addText" => add_text(mut state, req)?,
+        "addImage" => add_image(mut state, req)?,
+        "addFiles" => add_files(mut state, req)?,
+        "copy" => copy(mut state, req)?,
+        "paste" => paste(mut state, req)?,
+        "pin" => pin(mut state, req)?,
+        "unpin" => unpin(mut state, req)?,
+        "rename" => rename(mut state, req)?,
+        "editText" => edit_text(mut state, req)?,
+        "thumbnail" => thumbnail(req)?,
+        "delete" => delete(mut state, req)?,
+        "clear" => clear(mut state, req)?,
+        "pinboardsList" => pasto.protocol.Response { pinboards: .Some(pinboard_dtos()?), ..empty() },
+        "pinboardCreate" => pinboard_create(mut state, req)?,
+        "pinboardRename" => pinboard_rename(mut state, req)?,
+        "pinboardColor" => pinboard_color(mut state, req)?,
+        "pinboardMove" => pinboard_move(mut state, req)?,
+        "pinboardDelete" => pinboard_delete(mut state, req)?,
+        "stackStatus" => pasto.protocol.Response { stack: .Some(stack_dto(mut state)?), ..empty() },
+        "stackPush" => stack_push(mut state, req)?,
+        "stackPop" => stack_pop(mut state, req)?,
+        "stackPasteAll" => stack_paste_all(mut state, req)?,
+        "stackUndo" => {
+            if !state.stack.undo_last() { fail Refused { message: "Nothing to undo in Paste Stack" } }
+            stack_reply(mut state, "Restored last Paste Stack item")?
+        },
+        "stackRemove" => stack_remove(mut state, req)?,
+        "stackMove" => stack_move(mut state, req)?,
+        "stackClear" => {
+            state.stack.clear()
+            stack_reply(mut state, "Cleared Paste Stack")?
+        },
+        "stackReverse" => {
+            state.stack.reverse()
+            stack_reply(mut state, "Reversed Paste Stack order")?
+        },
+        "stackStart" => {
+            state.stack.start([])
+            stack_reply(mut state, "Started Paste Stack")?
+        },
+        "stackStop" => {
+            state.stack.active = false
+            stack_reply(mut state, "Stopped Paste Stack")?
+        },
+        "pause" => set_paused(mut state, true)?,
+        "resume" => set_paused(mut state, false)?,
+        "settingsGet" => pasto.protocol.Response { settings: .Some(pasto.store.settings()?), ..empty() },
+        "settingsSet" => settings_set(mut state, req)?,
+        "openDrawer" => {
+            if !pasto.Drawer.open() { fail Refused { message: "Pasto's drawer is not running; start pasto-ui to open it" } }
+            done("Opened Pasto drawer")
+        },
+        "closeDrawer" => {
+            pasto.Drawer.close()
+            done("Closed Pasto drawer")
+        },
+        "subscribe" => fail Refused { message: "subscribe needs a connection to the running Pasto server" },
+        other => fail Refused { message: "Unknown command '$other'" },
+    }
+}
+
+// Reading
+
+priv fn list(req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, std.sys.Clock } fails { Refused, sql.Error } {
+    let filter = pasto.store.Filter {
+        query: pasto.text.non_blank(req.query),
+        pinned_only: req.pinned_only == .Some(true),
+        app: pasto.text.non_blank(req.app_filter),
+        limit: req.limit ?? 25,
+    }
+    if given(req.pinboard) is .Some(board) { filter.pinboard_seq = .Some(resolve_pinboard(board)?.board.seq) }
+    if given(req.kind_filter) is .Some(raw) {
+        let kind = raw.lower()
+        let known = pasto.kind.ALL.to_vec()
+        if !known.contains(kind) {
+            fail Refused { message: "Unknown card kind '$kind'. Valid kinds: ${std.text.join(known, ", ")}" }
+        }
+        filter.kind = .Some(kind)
+    }
+    if given(req.since_filter) is .Some(raw) {
+        let .Some(span) = pasto.kind.DateFilter.parse(raw) else {
+            fail Refused { message: "Unknown --since filter '${raw.lower()}'. Use: today, yesterday, week, month" }
+        }
+        let now = std.sys.Clock.wall()
+        filter.span = .Some(span.span(now, std.sys.Clock.zone_offset(now) ?? 0))
+    }
+    let order = sort_order()?
+    let index = Map.new<i64, i64>()
+    for k in pasto.store.keys(order)? { index.insert(k.seq, index.len().to_i64() + 1) }
+    let labels = pasto.store.labels(.None)?
+    let items = [ describe(i, index.get(i.seq) ?? 0, labels) for i in pasto.store.list(filter, order)? ]
+    pasto.protocol.Response { items: .Some(items), ..empty() }
+}
+
+priv fn get(req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let at = resolve_item(first_target(req) ?? "1")?
+    let item = pasto.store.item(at.key.seq)?
+    let reply = pasto.protocol.Response { item: .Some(item_dto(item, at.index)?), ..empty() }
+    if pasto.text.non_blank(req.uti) is .Some(uti) {
+        let found = format_of(item, uti)?
+        reply.raw_data_base64 = .Some(pasto.text.base64(found.data))
+        reply.raw_data_uti = .Some(found.mime.clone())
+    } else if req.include_raw_data == .Some(true) && item.content_type == "image" {
+        if pasto.store.primary_image(pasto.store.contents(item.seq)?) is .Some(main) {
+            reply.raw_image_base64 = .Some(pasto.text.base64(main.data))
+        }
+    }
+    reply
+}
+
+/// One format of an item, asked for by MIME type, macOS type or label.
+priv fn format_of(item: pasto.store.Item, name: str) -> pasto.Format needs { sql.Db } fails { Refused, sql.Error } {
+    let wanted = pasto.kind.canonical_format(name)
+    let label = std.text.ascii_upper_str(pasto.text.trim(name))
+    let all = pasto.store.contents(item.seq)?
+    if item.text_content is .Some(text) { all.push(plain(text)) }
+    for f in all {
+        if f.mime == wanted || pasto.kind.format_label(f.mime) == label { return f.clone() }
+    }
+    fail Refused { message: "Format '${pasto.text.trim(name)}' not stored on item ${short_id(item.id)}. Available: ${std.text.join(pasto.store.labels(.Some(item.seq))?.formats_of(item), ", ")}" }
+}
+
+const MAX_PICTURE_FILE: u64 = 64 * 1024 * 1024
+
+priv fn thumbnail(req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Images, std.sys.Fs } fails { Refused, sql.Error } {
+    let at = resolve_item(target(req, "show")?)?
+    let item = pasto.store.item(at.key.seq)?
+    let picture = pasto.store.preview(item.seq)?
+    if picture.is_none() && item.content_type == "image" {
+        if pasto.store.primary_image(pasto.store.contents(item.seq)?) is .Some(main) {
+            picture = pasto.Images.thumbnail(main.data, pasto.THUMBNAIL_SIDE)
+            if picture is .Some(made) { pasto.store.set_preview(item.seq, made)? }
+        }
+    }
+    if picture.is_none() && item.content_type == "file" {
+        // A file can change after it's copied, so its picture isn't kept.
+        let paths = item.paths()
+        if paths.len() == 1 && (try std.sys.Fs.read_regular_bounded(paths[0], MAX_PICTURE_FILE)) is .Ok(data) {
+            picture = pasto.Images.thumbnail(data.view_of(), pasto.THUMBNAIL_SIDE)
+        }
+    }
+    let .Some(bytes) = picture else { fail Refused { message: "Item ${short_id(item.id)} has no thumbnail" } }
+    pasto.protocol.Response { raw_image_base64: .Some(pasto.text.base64(bytes)), ..empty() }
+}
+
+// Adding
+
+priv fn cli_app() -> Option<pasto.store.SourceApp> {
+    .Some(pasto.store.SourceApp { id: .Some("com.pasto.cli"), name: .Some("Pasto CLI"), path: .None, color_hex: .Some("#0A84FF") })
+}
+
+priv fn add_text(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, std.sys.Clock, std.sys.Random } fails { Refused, sql.Error } {
+    let text = req.text ?? ""
+    if text.is_empty() { fail Refused { message: "Cannot add empty text" } }
+    let board = board_for_new(mut state, req)?
+    let added = pasto.ingest.text(mut state, text, .None, .None, cli_app())?
+    finish_add(mut state, req, added.key, board, req.plain_text ?? true, "Added text item (${pasto.text.count(text)} chars)")?
+}
+
+priv fn add_image(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Images, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Refused, sql.Error } {
+    let .Some(raw) = given(req.image_path) else { fail Refused { message: "Missing image file path" } }
+    let path = full_path(state, raw)?
+    if (try std.sys.Fs.exists(path)) != .Ok(true) { fail Refused { message: "Image file not found: $path" } }
+    let .Ok(file) = try std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE) else { fail Refused { message: "Invalid or unreadable image file: $path" } }
+    let data = file.view_of().to_vec()
+    if pasto.Images.size(data).is_none() { fail Refused { message: "Invalid or unreadable image file: $path" } }
+    let board = board_for_new(mut state, req)?
+    let added = pasto.ingest.image(mut state, [pasto.Format { mime: pasto.kind.sniff(data) ?? "image/png", data }], cli_app())?
+    finish_add(mut state, req, added.key, board, false, "Added image item (${std.path.file_name(path) ?? path})")?
+}
+
+priv fn add_files(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Refused, sql.Error } {
+    let raw = req.file_paths ?? []
+    if raw.is_empty() { fail Refused { message: "No file paths provided" } }
+    let paths: Vec<str> = []
+    for p in raw {
+        let path = full_path(state, p)?
+        if (try std.sys.Fs.exists(path)) != .Ok(true) { fail Refused { message: "File not found: $path" } }
+        paths.push(path)
+    }
+    let board = board_for_new(mut state, req)?
+    let added = pasto.ingest.files(mut state, paths, cli_app())?
+    finish_add(mut state, req, added.key, board, false, "Added ${paths.len()} file(s)")?
+}
+
+/// Titles, pins and copies an item that was just added.
+priv fn finish_add(mut state: State, req: pasto.protocol.Request, key: pasto.store.Key, board: Option<i64>, plain_text: bool, message: str) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard } fails { sql.Error } {
+    if req.title.is_some() { pasto.store.rename(key.seq, req.title)? }
+    if board is .Some(seq) {
+        pasto.store.pin_to(key.seq, seq)?
+        state.note(PINBOARDS_CHANGED)
+    }
+    let reply = pasto.protocol.Response { item: .Some(item_dto(pasto.store.item(key.seq)?, index_of(key.seq)?)?), ..done(message) }
+    if req.no_clipboard != .Some(true) {
+        try { write_item(pasto.store.item(key.seq)?, plain_text)? } catch {
+            pasto.DesktopError { message: why } => return pasto.protocol.Response { ok: false, message: .None, error: .Some("$message, but couldn't copy it: $why"), ..reply },
+            _ => ?,
+        }
+    }
+    reply
+}
+
+/// `~` and `~/...` are the user's home. A relative path means nothing here, because the server
+/// doesn't share the client's working directory.
+priv fn full_path(state: State, raw: str) -> str fails { Refused } {
+    let path = if raw == "~" { state.paths.home.clone() } else if raw.starts_with("~/") { std.path.join(state.paths.home, raw[2..].clone()) } else { raw.clone() }
+    if !path.starts_with("/") { fail Refused { message: "File path must be absolute: $raw" } }
+    std.path.normalize(path)
+}
+
+// Copying and pasting
+
+pub fn plain(text: str) -> pasto.Format { pasto.Format { mime: pasto.kind.PLAIN.clone(), data: std.bytes.of_str(text) } }
+
+/// `file://` addresses, as `text/uri-list` spells them.
+priv fn uri_list(paths: Vec<str>) -> pasto.Format {
+    let out = ""
+    for p in paths {
+        out.push("file://")
+        let parts = p.split("/")
+        for i in 0..parts.len() {
+            if i > 0 { out.push("/") }
+            std.url.encode_component(mut out, parts[i])
+        }
+        out.push("\r\n")
+    }
+    pasto.Format { mime: pasto.kind.URI_LIST.clone(), data: std.bytes.of_str(out) }
+}
+
+/// Puts an item on the clipboard: all its formats, or for text only its words when `plain_text`.
+priv fn write_item(item: pasto.store.Item, plain_text: bool) needs { sql.Db, pasto.Clipboard } fails { pasto.DesktopError, sql.Error } {
+    let formats: Vec<pasto.Format> = []
+    match item.content_type {
+        "file" => formats.push(uri_list(item.paths())),
+        "image" => { formats = pasto.store.contents(item.seq)? },
+        _ => {
+            if !plain_text { formats = pasto.store.contents(item.seq)? }
+            formats.push(plain(item.text_content ?? ""))
+        },
+    }
+    pasto.Clipboard.write(formats)?
+}
+
+priv fn wants_plain(req: pasto.protocol.Request) -> bool needs { sql.Db } fails { sql.Error } {
+    if req.plain_text is .Some(b) { b } else { pasto.store.settings()?.plain_text_mode == .Some(true) }
+}
+
+/// Moves an item to the top after it's used, and answers it with its new place.
+priv fn used(mut state: State, seq: i64) -> pasto.protocol.Item needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    pasto.store.touch(seq, std.sys.Clock.wall().ns)?
+    state.note(ITEMS_CHANGED)
+    item_dto(pasto.store.item(seq)?, index_of(seq)?)?
+}
+
+priv fn copy(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, std.sys.Clock } fails { Refused, pasto.DesktopError, sql.Error } {
+    let at = resolve_item(first_target(req) ?? "1")?
+    let item = pasto.store.item(at.key.seq)?
+    if pasto.text.non_blank(req.uti) is .Some(uti) {
+        pasto.Clipboard.write([format_of(item, uti)?])?
+    } else {
+        write_item(item, wants_plain(req)?)?
+    }
+    let dto = used(mut state, item.seq)?
+    pasto.protocol.Response { item: .Some(dto), ..done("Copied item ${short_id(item.id)} to clipboard") }
+}
+
+priv fn paste(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, std.sys.Clock } fails { Refused, pasto.DesktopError, sql.Error } {
+    let at = resolve_item(first_target(req) ?? "1")?
+    let item = pasto.store.item(at.key.seq)?
+    write_item(item, wants_plain(req)?)?
+    let dto = used(mut state, item.seq)?
+    pasto.Drawer.close()
+    if pasto.Paste.blocked() is .Some(block) {
+        // The Swift app says "simulate ⌘V paste" here and "simulate ⌘V" for the Paste Stack.
+        let verb = if block.reason.ends_with("⌘V") { " paste" } else { "" }
+        return pasto.protocol.Response { item: .Some(dto), ..failure("Copied item to clipboard, but ${block.reason}$verb. ${block.fix}") }
+    }
+    let app: Option<str> = .None
+    if pasto.text.non_blank(req.target_app) is .Some(name) {
+        app = pasto.Paste.find_app(name)
+        if app.is_none() { fail Refused { message: "Target application '$name' is not currently running" } }
+    }
+    pasto.Paste.send(app)?
+    pasto.protocol.Response { item: .Some(dto), ..done("Pasted item ${short_id(item.id)}") }
+}
+
+// Changing items
+
+priv fn pin(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Refused, sql.Error } {
+    let at = resolve_item(target(req, "pin")?)?
+    let short = short_id(at.key.id)
+    if given(req.pinboard) is .Some(name) {
+        let board = resolve_or_create(mut state, name, req)?
+        pasto.store.pin_to(at.key.seq, board.seq)?
+        state.note(PINBOARDS_CHANGED)
+        return changed(mut state, at, "Pinned item $short to '${board.name}'")?
+    }
+    pasto.store.pin(at.key.seq)?
+    changed(mut state, at, "Pinned item $short")?
+}
+
+priv fn unpin(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let at = resolve_item(target(req, "unpin")?)?
+    let short = short_id(at.key.id)
+    let message = "Unpinned item $short"
+    if given(req.pinboard) is .Some(name) {
+        let board = resolve_pinboard(name)?.board
+        pasto.store.unpin_from(at.key.seq, board.seq)?
+        message = "Removed item $short from '${board.name}'"
+    } else {
+        pasto.store.unpin(at.key.seq)?
+    }
+    state.note(PINBOARDS_CHANGED)
+    changed(mut state, at, message)?
+}
+
+priv fn rename(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let at = resolve_item(target(req, "rename")?)?
+    let title: Option<str> = if req.clear_title == .Some(true) { .None } else { pasto.text.non_blank(req.title) }
+    pasto.store.rename(at.key.seq, title)?
+    let short = short_id(at.key.id)
+    changed(mut state, at, if title is .Some(t) { "Renamed item $short to '$t'" } else { "Cleared custom title on item $short" })?
+}
+
+priv fn edit_text(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, std.sys.Clock } fails { Refused, sql.Error } {
+    let at = resolve_item(target(req, "edit")?)?
+    let text = req.text ?? ""
+    if text.is_empty() { fail Refused { message: "Cannot save empty text" } }
+    let item = pasto.store.item(at.key.seq)?
+    let .Some(old) = item.text_content.clone() else { fail Refused { message: "Only text items can be edited" } }
+    // Saving the same text keeps its formatting and its place.
+    if old != text {
+        pasto.store.edit_text(item.seq, text, std.sys.Clock.wall().ns)?
+        pasto.ingest.want_link(mut state, at.key)?
+    }
+    changed(mut state, Found { key: at.key.clone(), index: index_of(item.seq)? }, "Edited item ${short_id(item.id)}")?
+}
+
+/// The reply to a command that changed the item `at`.
+priv fn changed(mut state: State, at: Found, message: str) -> pasto.protocol.Response needs { sql.Db } fails { sql.Error } {
+    state.note(ITEMS_CHANGED)
+    pasto.protocol.Response { item: .Some(item_dto(pasto.store.item(at.key.seq)?, at.index)?), ..done(message) }
+}
+
+priv fn delete(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let refs = req.targets ?? []
+    if refs.is_empty() { fail Refused { message: "Specify at least one item target to delete" } }
+    let doomed: Vec<pasto.store.Key> = []
+    for ref in refs {
+        let key = resolve_item(ref)?.key
+        if !doomed.contains(key) { doomed.push(key) }
+    }
+    let gone = pasto.store.delete(doomed)?
+    state.forget(gone)
+    done("Deleted ${gone.len()} item(s)")
+}
+
+priv fn clear(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { sql.Error } {
+    let all = req.include_pinned == .Some(true)
+    state.forget(pasto.store.clear(all)?)
+    done(if all { "Cleared all clipboard history (including pinned items)" } else { "Cleared unpinned clipboard history" })
+}
+
+// Pinboards
+
+priv struct FoundPinboard {
+    board: pasto.store.Pinboard,
+    index: i64,
+}
+
+priv fn board_reply(mut state: State, seq: i64, message: str) -> pasto.protocol.Response needs { sql.Db } fails { sql.Error } {
+    state.note(PINBOARDS_CHANGED)
+    state.note(ITEMS_CHANGED)
+    let boards = pinboard_dtos()?
+    let all = pasto.store.pinboards()?
+    let dto: Option<pasto.protocol.Pinboard> = .None
+    for i in 0..all.len() {
+        if all[i].seq == seq { dto = .Some(boards[i].clone()) }
+    }
+    pasto.protocol.Response { pinboard: dto, ..done(message) }
+}
+
+priv fn pinboard_create(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Refused, sql.Error } {
+    let .Some(name) = pasto.text.non_blank(req.title) else { fail Refused { message: "Pinboard name cannot be empty" } }
+    let color = color_hex(req.color)?
+    let seq = pasto.store.create_pinboard(name, color, std.sys.Clock.wall().ns)?
+    board_reply(mut state, seq, "Created Pinboard '$name' ($color)")?
+}
+
+priv fn pinboard_rename(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let .Some(ref) = given(req.pinboard) else { fail Refused { message: "Missing target Pinboard" } }
+    let .Some(name) = pasto.text.non_blank(req.title) else { fail Refused { message: "New Pinboard name cannot be empty" } }
+    let board = resolve_pinboard(ref)?.board
+    pasto.store.rename_pinboard(board.seq, name)?
+    board_reply(mut state, board.seq, "Renamed Pinboard '${board.name}' to '$name'")?
+}
+
+priv fn pinboard_color(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let .Some(ref) = given(req.pinboard) else { fail Refused { message: "Missing target Pinboard" } }
+    let board = resolve_pinboard(ref)?.board
+    let color = color_hex(req.color)?
+    pasto.store.recolor_pinboard(board.seq, color)?
+    board_reply(mut state, board.seq, "Updated Pinboard '${board.name}' color to $color")?
+}
+
+priv fn pinboard_move(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let .Some(ref) = given(req.pinboard) else { fail Refused { message: "Missing target Pinboard" } }
+    let found = resolve_pinboard(ref)?
+    let seqs = [ b.seq for b in pasto.store.pinboards()? ]
+    let to = place(req.position, seqs.len())?
+    seqs.retain { s => s != found.board.seq }
+    seqs.insert(to, found.board.seq) ?? ()
+    pasto.store.order_pinboards(seqs)?
+    state.note(PINBOARDS_CHANGED)
+    pasto.protocol.Response { pinboards: .Some(pinboard_dtos()?), ..done("Moved Pinboard '${found.board.name}' to position ${to + 1}") }
+}
+
+priv fn pinboard_delete(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let .Some(ref) = given(req.pinboard) else { fail Refused { message: "Missing target Pinboard to delete" } }
+    let board = resolve_pinboard(ref)?.board
+    pasto.store.delete_pinboard(board.seq)?
+    state.note(PINBOARDS_CHANGED)
+    state.note(ITEMS_CHANGED)
+    done("Deleted Pinboard '${board.name}'")
+}
+
+// The Paste Stack
+
+/// The queued items. IDs whose items were deleted by another process are dropped first.
+priv fn stack_items(mut state: State) -> Vec<pasto.store.Item> needs { sql.Db } fails { sql.Error } {
+    let items: Vec<pasto.store.Item> = []
+    let gone: Vec<str> = []
+    for id in state.stack.ids {
+        if pasto.store.find(id)? is .Some(item) { items.push(item) } else { gone.push(id.clone()) }
+    }
+    let _ = state.stack.forget(gone)
+    items
+}
+
+priv fn stack_dto(mut state: State) -> pasto.protocol.Stack needs { sql.Db } fails { sql.Error } {
+    let items = stack_items(mut state)?
+    pasto.protocol.Stack { is_active: state.stack.active, items: [ item_dto(items[i], i.to_i64() + 1)? for i in 0..items.len() ] }
+}
+
+priv fn stack_reply(mut state: State, message: str) -> pasto.protocol.Response needs { sql.Db } fails { sql.Error } {
+    state.note(STACK_CHANGED)
+    pasto.protocol.Response { stack: .Some(stack_dto(mut state)?), ..done(message) }
+}
+
+priv fn stack_push(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let refs = req.targets ?? []
+    if refs.is_empty() { refs = ["1"] }
+    let ids = [ resolve_item(ref)?.key.id.clone() for ref in refs ]
+    if state.stack.active {
+        for id in ids { state.stack.enqueue(id) }
+    } else {
+        state.stack.start(ids)
+    }
+    stack_reply(mut state, "Queued ${ids.len()} item(s) onto Paste Stack")?
+}
+
+priv fn stack_pop(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Paste } fails { Refused, pasto.DesktopError, sql.Error } {
+    let queue = stack_items(mut state)?
+    if queue.is_empty() { fail Refused { message: "Paste Stack is empty" } }
+    let item = queue[0].clone()
+    // The item stays queued when the clipboard can't be written.
+    write_item(item, wants_plain(req)?)?
+    let _ = state.stack.pop()
+    let reply = stack_reply(mut state, "Popped item ${short_id(item.id)} from Paste Stack")?
+    reply.item = .Some(item_dto(item, 1)?)
+    paste_after(req, "Popped item to clipboard", reply)?
+}
+
+priv fn stack_paste_all(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, pasto.Clipboard, pasto.Paste } fails { Refused, pasto.DesktopError, sql.Error } {
+    let parts = [ i.display_text() for i in stack_items(mut state)? ]
+    if parts.is_empty() { fail Refused { message: "Paste Stack is empty" } }
+    let joined = pasto.stack.join(parts, req.separator ?? "newline")
+    pasto.Clipboard.write([plain(joined)])?
+    state.stack.clear()
+    let reply = stack_reply(mut state, "Joined ${parts.len()} Paste Stack items (${pasto.text.count(joined)} chars)")?
+    paste_after(req, "Joined Paste Stack onto clipboard", reply)?
+}
+
+/// Sends the paste shortcut when `pasteOnPop` asks for it.
+priv fn paste_after(req: pasto.protocol.Request, so_far: str, reply: pasto.protocol.Response) -> pasto.protocol.Response needs { pasto.Paste } fails { pasto.DesktopError } {
+    if req.paste_on_pop == .Some(true) {
+        if pasto.Paste.blocked() is .Some(block) {
+            return pasto.protocol.Response { ok: false, message: .None, error: .Some("$so_far, but ${block.reason}."), ..reply.clone() }
+        }
+        pasto.Paste.send(.None)?
+    }
+    reply.clone()
+}
+
+/// The queued IDs that `ref` names: by ID or ID prefix, or by place with `1` as the next item.
+priv fn resolve_queued(state: State, ref: str) -> str fails { Refused } {
+    let keys = [ pasto.store.Key { seq: 0, id: id.clone() } for id in state.stack.ids ]
+    if keys.is_empty() { fail Refused { message: "Paste Stack is empty" } }
+    find_key(keys, ref)?.key.id
+}
+
+priv fn stack_remove(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let refs = req.targets ?? []
+    if refs.is_empty() { fail Refused { message: "Specify at least one Paste Stack item to remove" } }
+    let ids = [ resolve_queued(state, ref)? for ref in refs ]
+    let before = state.stack.ids.len()
+    state.stack.take(ids)
+    stack_reply(mut state, "Removed ${before - state.stack.ids.len()} item(s) from Paste Stack")?
+}
+
+priv fn stack_move(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db } fails { Refused, sql.Error } {
+    let id = resolve_queued(state, target(req, "move")?)?
+    let to = place(req.position, state.stack.ids.len())?
+    let _ = state.stack.move_to(id, to)
+    stack_reply(mut state, "Moved item ${short_id(id)} to position ${to + 1}")?
+}
+
+// Settings
+
+priv fn set_paused(mut state: State, on: bool) -> pasto.protocol.Response needs { sql.Db, pasto.Paste } fails { sql.Error } {
+    pasto.store.save_settings(pasto.protocol.Settings { is_paused: .Some(on), ..pasto.store.settings()? })?
+    state.note(SETTINGS_CHANGED)
+    pasto.protocol.Response { status: .Some(status_dto(state)?), ..done(if on { "Paused clipboard capture" } else { "Resumed clipboard capture" }) }
+}
+
+priv fn settings_set(mut state: State, req: pasto.protocol.Request) -> pasto.protocol.Response needs { sql.Db, std.sys.Clock } fails { Refused, sql.Error } {
+    let .Some(changes) = req.settings.clone() else { fail Refused { message: "Missing settings to change" } }
+    if (try pasto.settings.check(changes)) is .Err(e) { fail Refused { message: e.message } }
+    let old = pasto.store.settings()?
+    let new = pasto.settings.clamped(pasto.settings.merge(old, changes))
+    pasto.store.save_settings(new)?
+    if new != old { state.note(SETTINGS_CHANGED) }
+    if new.sort_order != old.sort_order { state.note(ITEMS_CHANGED) }
+    if new.history_limit != old.history_limit { pasto.ingest.enforce_limit(mut state)? }
+    if new.auto_delete_interval != old.auto_delete_interval { pasto.ingest.enforce_age(mut state)? }
+    pasto.protocol.Response { settings: .Some(new), ..done("Updated settings") }
+}
+
+// Finding what a request names
+
+/// A field that's present and not empty.
+priv fn given(field: Option<str>) -> Option<str> {
+    if field is .Some(s) && !s.is_empty() { .Some(s.clone()) } else { .None }
+}
+
+priv fn first_target(req: pasto.protocol.Request) -> Option<str> { (req.targets ?? []).get_cloned(0) }
+
+priv fn target(req: pasto.protocol.Request, verb: str) -> str fails { Refused } {
+    let .Some(ref) = first_target(req) else { fail Refused { message: "Missing item target to $verb" } }
+    ref
+}
+
+/// A 1-based position as an index into `count` places.
+priv fn place(position: Option<i64>, count: u64) -> u64 fails { Refused } {
+    let .Some(n) = position else { fail Refused { message: "Missing position" } }
+    if n < 1 || n > count.to_i64() { fail Refused { message: "Position $n is out of range (1..$count)" } }
+    (n - 1).to_u64()
+}
+
+priv fn sort_order() -> str needs { sql.Db } fails { sql.Error } {
+    pasto.store.settings()?.sort_order ?? pasto.settings.RECENTLY_USED.clone()
+}
+
+priv fn index_of(seq: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let keys = pasto.store.keys(sort_order()?)?
+    for i in 0..keys.len() {
+        if keys[i].seq == seq { return i.to_i64() + 1 }
+    }
+    1
+}
+
+/// An item and its 1-based place in the history.
+priv struct Found {
+    key: pasto.store.Key,
+    index: i64,
+}
+
+priv fn resolve_item(ref: str) -> Found needs { sql.Db } fails { Refused, sql.Error } {
+    let keys = pasto.store.keys(sort_order()?)?
+    if keys.is_empty() { fail Refused { message: "Clipboard history is empty" } }
+    find_key(keys, ref)?
+}
+
+/// Finds an item by `latest`, by 1-based index with or without `@`, or by ID or ID prefix.
+priv fn find_key(keys: Vec<pasto.store.Key>, raw: str) -> Found fails { Refused } {
+    let ref = pasto.text.trim(raw)
+    let lower = ref.lower()
+    if lower == "latest" || lower == "last" || lower == "head" { return Found { key: keys[0].clone(), index: 1 } }
+    if index_ref(lower, 5) is .Some(n) {
+        if n < 1 || n > keys.len() { fail Refused { message: "History index $n is out of range (1..${keys.len()})" } }
+        return Found { key: keys[n - 1].clone(), index: n.to_i64() }
+    }
+    let needle = lower.replace("-", "")
+    if pasto.text.count(needle) < 4 {
+        fail Refused { message: "No clipboard item matching '$ref' (use 1-based index, 'latest', 4+ char ID prefix, or full UUID)" }
+    }
+    let matches: Vec<u64> = []
+    for i in 0..keys.len() {
+        if keys[i].id.replace("-", "").starts_with(needle) { matches.push(i) }
+    }
+    if matches.is_empty() { fail Refused { message: "No clipboard item matching '$ref'" } }
+    if matches.len() > 1 { fail Refused { message: "Ambiguous ID prefix '$ref' matches ${matches.len()} items; provide more characters" } }
+    Found { key: keys[matches[0]].clone(), index: matches[0].to_i64() + 1 }
+}
+
+/// The number in `12` or `@12` when it has at most `digits` digits.
+priv fn index_ref(lower: str, digits: u64) -> Option<u64> {
+    let text = std.text.strip_prefix(lower, "@") ?? lower.clone()
+    if text.is_empty() || text.len() > digits { return .None }
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+priv fn resolve_pinboard(raw: str) -> FoundPinboard needs { sql.Db } fails { Refused, sql.Error } {
+    let ref = pasto.text.trim(raw)
+    let boards = pasto.store.pinboards()?
+    if boards.is_empty() { fail Refused { message: "No Pinboards exist yet (create one with `pasto pinboards create <name>`)" } }
+    let lower = ref.lower()
+    let needle = lower.replace("-", "")
+    let hit: Option<u64> = .None
+    for i in 0..boards.len() {
+        if std.text.eq_fold(boards[i].name, ref) { return FoundPinboard { board: boards[i].clone(), index: i.to_i64() + 1 } }
+    }
+    if index_ref(lower, 3) is .Some(n) && n >= 1 && n <= boards.len() { hit = .Some(n - 1) }
+    if hit.is_none() && pasto.text.count(needle) >= 4 {
+        let matches: Vec<u64> = []
+        for i in 0..boards.len() {
+            if boards[i].id.replace("-", "").starts_with(needle) { matches.push(i) }
+        }
+        if matches.len() == 1 { hit = .Some(matches[0]) }
+    }
+    let .Some(i) = hit else {
+        fail Refused { message: "Pinboard '$ref' not found. Available Pinboards: ${std.text.join([ b.name.clone() for b in boards ], ", ")}" }
+    }
+    FoundPinboard { board: boards[i].clone(), index: i.to_i64() + 1 }
+}
+
+priv fn resolve_or_create(mut state: State, name: str, req: pasto.protocol.Request) -> pasto.store.Pinboard needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Refused, sql.Error } {
+    if req.create_pinboard_if_missing != .Some(true) { return resolve_pinboard(name)?.board }
+    try { resolve_pinboard(name)?.board } catch {
+        Refused { .. } => {
+            let seq = pasto.store.create_pinboard(name, color_hex(req.color)?, std.sys.Clock.wall().ns)?
+            state.note(PINBOARDS_CHANGED)
+            pasto.store.pinboard(seq)?
+        },
+        _ => ?,
+    }
+}
+
+/// The Pinboard an add command names, resolved before anything is stored.
+priv fn board_for_new(mut state: State, req: pasto.protocol.Request) -> Option<i64> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Refused, sql.Error } {
+    if given(req.pinboard) is .Some(name) { .Some(resolve_or_create(mut state, name, req)?.seq) } else { .None }
+}
+
+priv fn color_hex(raw: Option<str>) -> str fails { Refused } {
+    if pasto.color.pinboard_hex(raw) is .Some(hex) { return hex }
+    fail Refused { message: "Invalid color '${pasto.text.trim(raw ?? "")}'. Use red, orange, yellow, green, mint, blue, indigo, purple, pink, gray, or #RRGGBB" }
+}
+
+// Replies
+
+priv fn short_id(id: str) -> str { id[0..std.num.min(id.len(), 8)].clone() }
+
+priv fn status_dto(state: State) -> pasto.protocol.Status needs { sql.Db, pasto.Paste } fails { sql.Error } {
+    let s = pasto.store.settings()?
+    let (items, pinned) = pasto.store.counts()?
+    pasto.protocol.Status {
+        backend_mode: state.backend_mode.clone(),
+        app_running: state.backend_mode == "ipc",
+        is_paused: s.is_paused == .Some(true),
+        plain_text_mode: s.plain_text_mode == .Some(true),
+        compact_mode: s.compact_mode == .Some(true),
+        accessibility_trusted: pasto.Paste.blocked().is_none(),
+        item_count: items,
+        pinned_count: pinned,
+        pinboard_count: pasto.store.pinboards()?.len().to_i64(),
+        stack_active: state.stack.active,
+        stack_count: state.stack.ids.len().to_i64(),
+        store_path: state.paths.store.clone(),
+        socket_path: state.paths.socket.clone(),
+        mcp_http_endpoint: state.mcp_http_endpoint.clone(),
+    }
+}
+
+priv fn pinboard_dtos() -> Vec<pasto.protocol.Pinboard> needs { sql.Db } fails { sql.Error } {
+    let boards = pasto.store.pinboards()?
+    [ pasto.protocol.Pinboard {
+        index: i.to_i64() + 1,
+        id: boards[i].id.clone(),
+        short_id: short_id(boards[i].id),
+        name: boards[i].name.clone(),
+        color_hex: boards[i].color_hex.clone(),
+        sort_order: boards[i].sort_order,
+        item_count: boards[i].item_count,
+    } for i in 0..boards.len() ]
+}
+
+/// ISO 8601 in UTC with whole seconds.
+priv fn iso_date(ns: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: ns.div_floor(1_000_000_000) * 1_000_000_000 })
+}
+
+/// One item as clients see it. Lists use `describe`.
+priv fn item_dto(i: pasto.store.Item, index: i64) -> pasto.protocol.Item needs { sql.Db } fails { sql.Error } {
+    describe(i, index, pasto.store.labels(.Some(i.seq))?)
+}
+
+priv fn describe(i: pasto.store.Item, index: i64, labels: pasto.store.Labels) -> pasto.protocol.Item {
+    let color: Option<pasto.protocol.Color> = .None
+    if i.detected_color is .Some(hex) && pasto.color.parse(hex) is .Some(c) {
+        color = .Some(pasto.protocol.Color { hex: c.hex(), rgb: c.rgb_string(), hsl: c.hsl_string() })
+    }
+    pasto.protocol.Item {
+        index,
+        id: i.id.clone(),
+        short_id: short_id(i.id),
+        kind: i.kind.clone(),
+        content_type: i.content_type.clone(),
+        created_at: iso_date(i.created_at),
+        custom_title: i.custom_title.clone(),
+        preview: pasto.text.single_line_preview(i.custom_title ?? i.display_text()),
+        text_content: i.text_content.clone(),
+        character_count: i.character_count,
+        total_size_bytes: i.total_size,
+        is_pinned: i.is_pinned,
+        pinboards: labels.pinboards_of(i),
+        source_app_name: i.source_app_name.clone(),
+        source_app_bundle_id: i.source_app_id.clone(),
+        detected_url: i.detected_url.clone(),
+        link_title: i.link_title.clone(),
+        color,
+        image_width: i.image_width,
+        image_height: i.image_height,
+        ocr_text: i.ocr_text.clone(),
+        file_paths: if i.content_type == "file" { .Some(i.paths()) } else { .None },
+        formats: .Some([ pasto.kind.format_label(f) for f in labels.formats_of(i) ]),
+        source_app_color_hex: i.source_app_color.clone(),
+    }
+}

@@ -1,0 +1,33 @@
+/// Text recognition with Apple's Vision framework, on this Mac.
+namespace pasto.platform.mac
+
+pub shareable extern service Vision {
+    @objc_class("VNImageRequestHandler") fn handler_class() -> Obj
+    @objc_class("VNRecognizeTextRequest") fn request_class() -> Obj
+    @objc("initWithData:options:") fn handler(o: Obj, data: Obj, options: Obj) -> Option<Obj>
+    @objc("setRecognitionLevel:") fn set_level(request: Obj, level: i64)
+    @objc("setUsesLanguageCorrection:") fn set_correction(request: Obj, on: bool)
+    @objc("performRequests:error:") fn perform(handler: Obj, requests: Obj, error: Option<Obj>) -> bool
+    @objc("results") fn results(request: Obj) -> Option<Obj>
+    @objc("topCandidates:") fn candidates(observation: Obj, limit: u64) -> Option<Obj>
+}
+
+/// Quick recognition without language correction, as in the Swift app.
+const FAST: i64 = 1
+
+/// The lines of text in an image, or `None` when it can't be read.
+pub fn recognize(image: [u8]) -> Option<str> needs { Cocoa, AppKit, Vision } {
+    let handler = Vision.handler(Cocoa.alloc(Vision.handler_class())?, ns_data(image)?, Cocoa.dictionary(Cocoa.dictionary_class())?)?
+    let _ = Cocoa.autorelease(handler)
+    let request = Cocoa.init(Cocoa.alloc(Vision.request_class())?)?
+    let _ = Cocoa.autorelease(request)
+    Vision.set_level(request, FAST)
+    Vision.set_correction(request, false)
+    if !Vision.perform(handler, ns_array([request])?, .None) { return .None }
+    let lines: Vec<str> = []
+    for found in list_of(Vision.results(request)) {
+        let best = list_of(Vision.candidates(found, 1))
+        if best.get_cloned(0) is .Some(b) && AppKit.plain(b) is .Some(s) && text_of(s) is .Some(line) { lines.push(line) }
+    }
+    .Some(std.text.join(lines, "\n"))
+}

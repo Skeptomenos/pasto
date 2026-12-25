@@ -3,6 +3,7 @@ Package {
     version: "0.6.0"
     entry: "pasto.main"
     deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood, caps: [] }
         Dep { name: "jsonrpc", source: .Blood }
@@ -13,6 +14,107 @@ Package {
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
     ]
+    // Only the macOS platform layers call C or Objective-C, and only macOS links these frameworks.
+    ffi: Ffi {
+        symbols: [
+            "AXIsProcessTrusted",
+            "CFRelease",
+            "CGEventCreateKeyboardEvent",
+            "CGEventPost",
+            "CGEventSetFlags",
+            "CGEventSourceCreate",
+            "CGImageForProposedRect:context:hints:",
+            "CGImageSourceCopyPropertiesAtIndex",
+            "CGImageSourceCreateThumbnailAtIndex",
+            "CGImageSourceCreateWithData",
+            "NSArray",
+            "NSAttributedString",
+            "NSBitmapImageRep",
+            "NSData",
+            "NSDate",
+            "NSDictionary",
+            "NSImage",
+            "NSMutableDictionary",
+            "NSNumber",
+            "NSPasteboard",
+            "NSRunLoop",
+            "NSRunningApplication",
+            "NSSound",
+            "NSString",
+            "NSURL",
+            "NSWorkspace",
+            "TIFFRepresentation",
+            "URLWithString:",
+            "VNImageRequestHandler",
+            "VNRecognizeTextRequest",
+            "activateWithOptions:",
+            "activationPolicy",
+            "alloc",
+            "arrayByAddingObject:",
+            "arrayWithObject:",
+            "autorelease",
+            "bundleIdentifier",
+            "bundleURL",
+            "changeCount",
+            "clearContents",
+            "count",
+            "currentRunLoop",
+            "dataForType:",
+            "dataUsingEncoding:",
+            "dataWithBytes:length:",
+            "declareTypes:owner:",
+            "dictionary",
+            "distantPast",
+            "filePathURL",
+            "fileURLWithPath:",
+            "frontmostApplication",
+            "generalPasteboard",
+            "getBytes:length:",
+            "icon",
+            "imageRepWithData:",
+            "init",
+            "initWithBytes:length:encoding:",
+            "initWithCGImage:",
+            "initWithData:",
+            "initWithData:options:",
+            "initWithPasteboard:",
+            "initWithRTF:documentAttributes:",
+            "isActive",
+            "length",
+            "localizedName",
+            "longLongValue",
+            "numberWithLongLong:",
+            "objc_autoreleasePoolPop",
+            "objc_autoreleasePoolPush",
+            "objectAtIndex:",
+            "objectForKey:",
+            "pasteboardItems",
+            "pasteboardWithName:",
+            "pasteboardWithUniqueName",
+            "path",
+            "performRequests:error:",
+            "play",
+            "processIdentifier",
+            "releaseGlobally",
+            "representationUsingType:properties:",
+            "results",
+            "runMode:beforeDate:",
+            "runningApplicationWithProcessIdentifier:",
+            "runningApplications",
+            "setData:forType:",
+            "setObject:forKey:",
+            "setRecognitionLevel:",
+            "setUsesLanguageCorrection:",
+            "sharedWorkspace",
+            "soundNamed:",
+            "string",
+            "topCandidates:",
+            "types",
+            "writeObjects:",
+        ]
+        macos: Link {
+            frameworks: ["AppKit", "ApplicationServices", "Foundation", "ImageIO", "Vision"]
+        }
+    }
 }

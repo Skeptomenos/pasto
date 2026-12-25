@@ -1,0 +1,106 @@
+/// The Cocoa calls that Pasto makes, with plain Blood values in and out. Call them inside
+/// `in_pool`, which frees the objects they returned.
+///
+/// These are declared here rather than taken from Blood's `objc` package, because seven helpers in
+/// that package fail `blood check` for every program that uses it from outside Blood's own tree.
+namespace pasto.platform.mac
+
+/// An Objective-C object or class, valid until the autorelease pool around it ends.
+@derive(Copy)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@repr(transparent)
+priv linear struct Pool { priv raw: u64 }
+
+/// A `CGRect`.
+@derive(Copy)
+@repr(C)
+pub struct Rect {
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+}
+
+/// `shareable` because services such as `pasto.Clipboard` are. Pasto itself calls Cocoa from its main
+/// thread only, which much of AppKit wants.
+pub shareable extern service Cocoa {
+    priv fn pool_push() -> Pool = "objc_autoreleasePoolPush"
+    priv fn pool_pop(pool: Pool) = "objc_autoreleasePoolPop"
+
+    @objc_class("NSString") fn string_class() -> Obj
+    @objc_class("NSData") fn data_class() -> Obj
+    @objc_class("NSArray") fn array_class() -> Obj
+    @objc_class("NSURL") fn url_class() -> Obj
+    @objc_class("NSDictionary") fn dictionary_class() -> Obj
+
+    @objc("alloc") fn alloc(cls: Obj) -> Option<Obj>
+    @objc("init") fn init(o: Obj) -> Option<Obj>
+    @objc("autorelease") fn autorelease(o: Obj) -> Option<Obj>
+
+    @objc("initWithBytes:length:encoding:") fn string_init(o: Obj, @ptr bytes: [u8], length: u64, encoding: u64) -> Option<Obj>
+    @objc("dataUsingEncoding:") fn string_data(s: Obj, encoding: u64) -> Option<Obj>
+    @objc("dataWithBytes:length:") fn data_with(cls: Obj, @ptr bytes: [u8], length: u64) -> Option<Obj>
+    @objc("length") fn data_length(d: Obj) -> u64
+    @objc("getBytes:length:") fn data_copy(d: Obj, @ptr mut into: [u8], length: u64)
+
+    @objc("count") fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") fn at(a: Obj, i: u64) -> Option<Obj>
+    @objc("arrayWithObject:") fn array_with(cls: Obj, o: Obj) -> Option<Obj>
+    @objc("arrayByAddingObject:") fn array_adding(a: Obj, o: Obj) -> Option<Obj>
+    @objc("dictionary") fn dictionary(cls: Obj) -> Option<Obj>
+
+    @objc("fileURLWithPath:") fn url_of_path(cls: Obj, path: Obj) -> Option<Obj>
+    @objc("URLWithString:") fn url_of(cls: Obj, text: Obj) -> Option<Obj>
+    @objc("filePathURL") fn url_file(u: Obj) -> Option<Obj>
+    @objc("path") fn url_path(u: Obj) -> Option<Obj>
+}
+
+/// Runs `f` and then frees every object the calls in it returned.
+pub fn in_pool<R>(f: || -> R from {} fails E) -> R needs { Cocoa } fails E {
+    let pool = Cocoa.pool_push()
+    defer end_pool(move pool)
+    f()?
+}
+
+priv fn end_pool(move pool: Pool) needs { Cocoa } {
+    Cocoa.pool_pop(pool)
+    let Pool { raw } = pool
+    let _ = raw
+}
+
+const UTF8: u64 = 4
+
+/// Blood text as an `NSString`.
+pub fn ns_string(s: str) -> Option<Obj> needs { Cocoa } {
+    Cocoa.autorelease(Cocoa.string_init(Cocoa.alloc(Cocoa.string_class())?, std.bytes.of_str(s), s.len(), UTF8)?)
+}
+
+pub fn ns_data(bytes: [u8]) -> Option<Obj> needs { Cocoa } { Cocoa.data_with(Cocoa.data_class(), bytes, bytes.len()) }
+
+pub fn bytes_of(d: Obj) -> Vec<u8> needs { Cocoa } {
+    let length = Cocoa.data_length(d)
+    let out: Vec<u8> = Vec.filled(length, 0)
+    if length > 0 { Cocoa.data_copy(d, mut out, length) }
+    out
+}
+
+/// An `NSString` as Blood text.
+pub fn text_of(s: Obj) -> Option<str> needs { Cocoa } {
+    (try std.text.from_utf8_slice(bytes_of(Cocoa.string_data(s, UTF8)?))).ok()
+}
+
+pub fn list_of(a: Option<Obj>) -> Vec<Obj> needs { Cocoa } {
+    let .Some(array) = a else { return [] }
+    let out: Vec<Obj> = []
+    for i in 0..Cocoa.count(array) { if Cocoa.at(array, i) is .Some(o) { out.push(o) } }
+    out
+}
+
+pub fn ns_array(items: Vec<Obj>) -> Option<Obj> needs { Cocoa } {
+    let .Some(first) = items.get_cloned(0) else { return .None }
+    let out = Cocoa.array_with(Cocoa.array_class(), first)?
+    for i in 1..items.len() { out = Cocoa.array_adding(out, items[i])? }
+    .Some(out)
+}

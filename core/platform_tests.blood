@@ -1,0 +1,54 @@
+/// Pasting one step at a time, with a stand-in for the desktop.
+namespace pasto.platform_tests
+
+priv struct Typed { log: Vec<str>, looks_left: u64 }
+
+priv service Log { fn all() -> Vec<str>; }
+
+priv fn typed(looks: u64) -> Shared<Mutex<Typed>> { Shared.new_mutex<Typed>(Typed { log: [], looks_left: looks }) }
+
+/// A desktop where an app takes `looks` looks to come to the front.
+priv layer Slow(looks: u64): pasto.platform.Typist, Log {
+    let state: Shared<Mutex<Typed>> = typed(looks)
+
+    fn blocked() -> Option<pasto.PasteBlock> { .None }
+    fn find_app(query: str) -> Option<str> { .Some(query.clone()) }
+    fn focus(target: str) -> bool {
+        state.with_mutex { mut s =>
+            s.log.push("focus $target")
+            if s.looks_left == 0 { return true }
+            s.looks_left -= 1
+            false
+        }
+    }
+    fn type_paste() fails { pasto.DesktopError } { state.with_mutex { mut s => s.log.push("paste") } }
+    fn all() -> Vec<str> { state.with_mutex { mut s => s.log.clone() } }
+}
+
+test "the daemon's paste waits for the drawer, then for the app, without blocking" {
+    provide { std.sys.Clock.Test, Slow(2) } {
+        provide { pasto.platform.PasteLater } {
+            pasto.Paste.send(.Some("a"))?
+            assert Log.all() == ["focus a"]
+            assert pasto.platform.PasteQueue.run_due()? == .Some(150_000_000)
+            std.sys.Clock.Test.advance(std.time.millis(150))
+            assert pasto.platform.PasteQueue.run_due()? == .Some(35_000_000)
+            assert Log.all() == ["focus a", "focus a"]
+            std.sys.Clock.Test.advance(std.time.millis(35))
+            assert pasto.platform.PasteQueue.run_due()?.is_none()
+            assert Log.all() == ["focus a", "focus a", "focus a", "paste"]
+        }
+    }
+}
+
+test "an app that never comes to the front is pasted into anyway, as in the Swift app" {
+    provide { std.sys.Clock.Test, Slow(100) } {
+        provide { pasto.platform.PasteNow } {
+            pasto.Paste.send(.Some("a"))?
+            let all = Log.all()
+            assert all.len() == 6 && all[5] == "paste"
+            pasto.Paste.send(.None)?
+            assert Log.all().len() == 7
+        }
+    }
+}

@@ -30,19 +30,3 @@ pub layer Hub.Live: Hub, pasto.Drawer {
 priv fn queue(mut s: HubState, event: str) {
     if !s.events.contains(event) { s.events.push(event.clone()) }
 }
-
-/// The events a request causes once it has succeeded.
-pub fn events_of(request: pasto.protocol.Request) -> Vec<str> {
-    match request.command {
-        "addText" | "addImage" | "addFiles" => if request.pinboard.is_some() { ["itemsChanged", "pinboardsChanged"] } else { ["itemsChanged"] },
-        "copy" | "paste" | "rename" | "editText" => ["itemsChanged"],
-        "pin" | "unpin" | "pinboardCreate" | "pinboardRename" | "pinboardColor" | "pinboardDelete" | "pinboardMove" => ["itemsChanged", "pinboardsChanged"],
-        "delete" | "clear" => ["itemsChanged", "pinboardsChanged", "stackChanged"],
-        "stackPop" | "stackPasteAll" => ["stackChanged", "itemsChanged"],
-        "stackPush" | "stackUndo" | "stackClear" | "stackReverse" | "stackStart" | "stackStop" | "stackRemove" | "stackMove" => ["stackChanged"],
-        "pause" | "resume" => ["settingsChanged"],
-        // A smaller limit or another order changes the list as well.
-        "settingsSet" => ["settingsChanged", "itemsChanged"],
-        _ => [],
-    }
-}

@@ -1,0 +1,147 @@
+/// The Linux layers run real programs here, but only stand-ins from a temporary directory: the real
+/// clipboard and windows are never touched.
+namespace pasto.platform.linux_tests
+
+priv bundle Live = {
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Stdio.Null,
+}
+
+/// Puts a stand-in for `name` in `dir`. `$D` in `body` is the directory.
+priv fn fake(dir: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, name)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o755)?
+    let wrote = try std.sys.Fs.write_all(fd, "#!/bin/sh\nD='$dir'\n$body\n")
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+priv fn saved(dir: str, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(dir, name)) ?? "" }
+
+/// A `wl-paste` that offers the types listed in `types` and answers each from a file named after it,
+/// with `/` as `_`.
+const WL_PASTE: str = """
+    if [ "$$1" = --list-types ]; then cat "$$D/types"; exit; fi
+    f=$$(printf %s "$$3" | tr '/' '_'); echo "$$3" >> "$$D/asked"; cat "$$D/$$f"
+    """
+
+@target(os: "linux")
+test "the clipboard is written through standard input, as its plainest type" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        fake(dir, "wl-copy", "echo \"$$@\" > \"$$D/args\"; cat > \"$$D/in\"")?
+        provide { pasto.platform.linux.ToolsOn(dir, .Some("w")), pasto.capture.OwnWrites.Live } {
+            provide { pasto.platform.linux.WlCopy } {
+                let html = pasto.Format { mime: pasto.kind.HTML.clone(), data: std.bytes.of_str("<b>secret</b>") }
+                let text = pasto.Format { mime: pasto.kind.PLAIN.clone(), data: std.bytes.of_str("secret; $$(x)") }
+                pasto.Clipboard.write([html.clone(), text.clone()])?
+                assert saved(dir, "args") == "--type text/plain;charset=utf-8\n"
+                assert saved(dir, "in") == "secret; $$(x)"
+                assert pasto.capture.OwnWrites.take([html.clone(), text.clone()])
+                assert !pasto.capture.OwnWrites.take([html, text])
+            }
+        }
+        provide { pasto.platform.linux.ToolsOn("/nonexistent", .Some("w")), pasto.capture.OwnWrites.Live } {
+            provide { pasto.platform.linux.WlCopy } {
+                let r = try pasto.Clipboard.write([pasto.commands.plain("x")])
+                assert r is .Err(e) && e.message.contains("wl-copy isn't installed")
+            }
+        }
+    }
+}
+
+@target(os: "linux")
+test "a clip is read type by type, and passwords aren't read at all" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        fake(dir, "wl-paste", WL_PASTE)?
+        provide { pasto.platform.linux.ToolsOn("$dir:/usr/bin:/bin", .Some("w")) } {
+            let all = pasto.settings.defaults()
+            std.sys.write_text("$dir/types", "text/html\nUTF8_STRING\ntext/plain\ntext/plain;charset=utf-8\n")?
+            std.sys.write_text("$dir/text_plain;charset=utf-8", "héllo\n")?
+            std.sys.write_text("$dir/text_html", "<b>héllo</b>")?
+            let .Some(got) = pasto.platform.linux.read_clip(all) else { fail NotFound {} }
+            let clip = pasto.capture.clip_of(got, .None)
+            assert clip.text == .Some("héllo\n") && clip.html == .Some(std.bytes.of_str("<b>héllo</b>"))
+
+            std.sys.Fs.remove("$dir/asked")?
+            std.sys.write_text("$dir/types", "text/plain\nx-kde-passwordManagerHint\n")?
+            std.sys.write_text("$dir/x-kde-passwordManagerHint", "secret")?
+            std.sys.write_text("$dir/text_plain", "hunter2")?
+            assert pasto.platform.linux.read_clip(all).is_none()
+            assert saved(dir, "asked") == "x-kde-passwordManagerHint\n"
+            all.ignore_password_managers = .Some(false)
+            assert pasto.platform.linux.read_clip(all).is_some()
+
+            std.sys.write_text("$dir/types", "image/bmp\nimage/png\nimage/tiff\n")?
+            std.sys.write_text("$dir/image_png", "PNG")?
+            std.sys.write_text("$dir/image_bmp", "BMP")?
+            let .Some(pictures) = pasto.platform.linux.read_clip(all) else { fail NotFound {} }
+            assert pictures.len() == 1 && pictures[0].mime == "image/png"
+        }
+    }
+}
+
+test "copied files are those on this machine that exist" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        std.sys.write_text("$dir/a b+é.txt", "x")?
+        let list = "# a comment\r\nfile://$dir/a%20b+%C3%A9.txt\r\nfile://$dir/gone.txt\r\nhttps://example.com/x\r\nfile://localhost$dir\r\n"
+        let clip = pasto.capture.clip_of([pasto.Format { mime: pasto.kind.URI_LIST.clone(), data: std.bytes.of_str(list) }], .None)
+        assert clip.files == ["$dir/a b+é.txt", dir.clone()]
+    }
+}
+
+@target(os: "linux")
+test "the window in front names its app and chooses the paste shortcut" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        fake(dir, "hyprctl", "echo \"$$@\" >> \"$$D/calls\"; cat \"$$D/$$1\" 2>/dev/null")?
+        fake(dir, "wtype", "echo \"$$@\" >> \"$$D/typed\"")?
+        std.sys.write_text("$dir/clients", "[{\"address\":\"0x1\",\"class\":\"firefox\",\"title\":\"Docs\"},{\"address\":\"0x2\",\"class\":\"com.mitchellh.ghostty\",\"title\":\"~\"}]")?
+        provide { pasto.platform.linux.ToolsOn("$dir:/usr/bin:/bin", .Some("w")) } {
+            provide { pasto.platform.linux.Wtype } {
+                assert pasto.platform.Typist.blocked().is_none()
+                assert pasto.platform.Typist.find_app("FIREFOX") == .Some("0x1")
+                assert pasto.platform.Typist.find_app("ghost") == .Some("0x2")
+                assert pasto.platform.Typist.find_app("nothing").is_none()
+                std.sys.write_text("$dir/activewindow", "{\"address\":\"0x1\",\"class\":\"firefox\"}")?
+                assert pasto.platform.Typist.focus("0x1") && !pasto.platform.Typist.focus("0x2")
+                assert saved(dir, "calls").contains("dispatch focuswindow address:0x2")
+                pasto.platform.Typist.type_paste()?
+                std.sys.write_text("$dir/activewindow", "{\"address\":\"0x2\",\"class\":\"com.mitchellh.ghostty\"}")?
+                pasto.platform.Typist.type_paste()?
+                assert saved(dir, "typed") == "-M ctrl -k v -m ctrl\n-M ctrl -M shift -k v -m shift -m ctrl\n"
+                let .Some(app) = pasto.platform.linux.front_app() else { fail NotFound {} }
+                assert app.id == .Some("com.mitchellh.ghostty")
+                std.sys.write_text("$dir/activewindow", "{}")?
+                assert pasto.platform.linux.front_app().is_none()
+            }
+        }
+        provide { pasto.platform.linux.ToolsOn("/nonexistent", .Some("w")) } {
+            provide { pasto.platform.linux.Wtype } {
+                assert pasto.platform.Typist.blocked() is .Some(b) && b.reason == "wtype is not installed"
+                assert pasto.platform.linux.front_app().is_none()
+            }
+        }
+    }
+}
+
+@target(os: "linux")
+test "a tool that hangs or says too much is stopped" {
+    provide { Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        fake(dir, "slow", "exec /bin/sleep 30")?
+        fake(dir, "loud", "exec /bin/cat /dev/zero")?
+        provide { pasto.platform.linux.ToolsOn(dir, .None) } {
+            let began = std.sys.Clock.now()
+            assert pasto.platform.linux.run("slow", [], [], 100, 1).is_none()
+            assert pasto.platform.linux.run("loud", [], [], 1000, 5) is .Some(s) && s.cut
+            assert std.sys.Clock.now() - began < 10_000_000_000
+        }
+    }
+}

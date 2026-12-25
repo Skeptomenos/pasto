@@ -1,0 +1,147 @@
+/// Capturing what other apps copy. `wl-paste --watch` starts Pasto again for each new clip, as
+/// `pasto capture-event`; that helper reads the clip and hands it to the daemon.
+namespace pasto.platform.linux
+
+const TEXT_TYPES: [str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT"]
+const RTF_TYPES: [str; 3] = ["text/rtf", "application/rtf", "text/richtext"]
+/// Pictures worth keeping, best first. Toolkits offer a copied picture converted to many types, so
+/// the last two are only read when there's nothing better.
+const IMAGE_TYPES: [str; 7] = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml", "image/avif", "image/heic"]
+const RAW_IMAGE_TYPES: [str; 2] = ["image/tiff", "image/bmp"]
+const SECRET_HINT: str = "x-kde-passwordManagerHint"
+/// What fits in a 32 MiB request once it's in base64.
+const MAX_CLIP: u64 = 24_000_000
+
+/// What's on the clipboard now, read as `settings` allows. `None` when there's nothing to keep, or
+/// when a password manager put it there and it should be left alone; then its contents aren't read.
+pub fn read_clip(settings: pasto.protocol.Settings) -> Option<Vec<pasto.Format>> needs { Toolbox, std.sys.Process } {
+    let listed = run("wl-paste", ["--list-types"], [], MAX_ANSWER, 5)?
+    if !listed.ok { return .None }
+    let types = [ pasto.text.trim(t) for t in listed.text().lines() ]
+    if types.contains(SECRET_HINT) && settings.ignore_password_managers != .Some(false) {
+        if read_type(SECRET_HINT, 1024) is .Some(hint) && std.text.from_utf8_lossy(hint).trim() == "secret" { return .None }
+    }
+    let out: Vec<pasto.Format> = []
+    if types.contains(pasto.kind.URI_LIST) && settings.capture_files != .Some(false) { add_type(mut out, pasto.kind.URI_LIST, pasto.kind.URI_LIST) }
+    if settings.capture_images != .Some(false) {
+        for t in IMAGE_TYPES { if types.contains(t) { add_type(mut out, t, t) } }
+        if !out.any(|f| f.mime.starts_with("image/")) { for t in RAW_IMAGE_TYPES { if types.contains(t) { add_type(mut out, t, t) } } }
+    }
+    if settings.capture_text != .Some(false) {
+        for t in TEXT_TYPES {
+            if types.contains(t) {
+                add_type(mut out, t, pasto.kind.PLAIN)
+                break
+            }
+        }
+        if types.contains(pasto.kind.HTML) { add_type(mut out, pasto.kind.HTML, pasto.kind.HTML) }
+        for t in RTF_TYPES {
+            if types.contains(t) {
+                add_type(mut out, t, pasto.kind.RTF)
+                break
+            }
+        }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn read_type(offered: str, limit: u64) -> Option<Vec<u8>> needs { Toolbox, std.sys.Process } {
+    let said = run("wl-paste", ["--no-newline", "--type", offered.clone()], [], limit, 10)?
+    if said.ok && !said.cut && !said.out.is_empty() { .Some(said.out) } else { .None }
+}
+
+/// Reads one type and keeps it as `mime`, unless the clip would get too big to send.
+priv fn add_type(mut out: Vec<pasto.Format>, offered: str, mime: str) needs { Toolbox, std.sys.Process } {
+    let used: u64 = 0
+    for f in out { used += f.data.len() }
+    if used >= MAX_CLIP { return }
+    if read_type(offered, MAX_CLIP - used) is .Some(data) { out.push(pasto.Format { mime: mime.clone(), data }) }
+}
+
+/// Keeps `wl-paste --watch` running, which starts `command` for every new clip. It's told to end
+/// with this process where `setpriv` can arrange that; `token` makes the daemon ignore any that
+/// don't.
+pub layer WlWatch(command: Vec<str>): pasto.platform.Capture needs { Toolbox, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let child: Shared<Mutex<Watcher>> = Shared.new_mutex<Watcher>(Watcher { child: .None, failures: 0, retry_at: 0, began: 0, reported: false })
+    defer end_watch(move child)
+
+    fn start() { child.with_mutex { mut w => look_after(mut w, command) } }
+    fn poll(_settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip> {
+        child.with_mutex { mut w => look_after(mut w, command) }
+        .None
+    }
+    fn interval() -> u64 { 5 * SECOND }
+    fn is_leftover() -> bool { child.with_mutex { mut w => first_report(mut w) } }
+}
+
+priv struct Watcher {
+    child: Option<std.sys.IoChild>,
+    failures: u64,
+    retry_at: u64,
+    began: u64,
+    reported: bool,
+}
+
+/// `wl-paste` reports what's on the clipboard already as soon as it starts.
+priv fn first_report(mut w: Watcher) -> bool needs { std.sys.Clock } {
+    let first = !w.reported
+    w.reported = true
+    first && std.sys.Clock.now() - w.began < 3 * SECOND
+}
+
+/// Stops the watcher along with the daemon.
+priv fn end_watch(move w: Shared<Mutex<Watcher>>) needs { std.sys.Process } {
+    Shared.release_mutex_with<Watcher>(move w) { move w =>
+        let Watcher { child, .. } = move w
+        if move child is .Some(c) { std.sys.IoChild.abort(move c) }
+    }
+}
+
+priv fn keep(mut w: Watcher, move c: std.sys.IoChild) needs { std.sys.Process } {
+    let before = std.mem.replace(mut w.child, .Some(move c))
+    if move before is .Some(old) { std.sys.IoChild.abort(move old) }
+}
+
+/// Starts the watcher if it isn't running, waiting longer after each failure.
+priv fn look_after(mut w: Watcher, command: Vec<str>) needs { Toolbox, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let running = std.mem.replace(mut w.child, .None)
+    if move running is .Some(c) {
+        if (try std.sys.IoChild.try_wait(mut c)) is .Ok(.None) {
+            keep(mut w, move c)
+            return
+        }
+        std.sys.IoChild.abort(move c)
+        w.failures = if now - w.began > 60 * SECOND { 1 } else { w.failures + 1 }
+        w.retry_at = now + std.num.min(w.failures * 5, 60) * SECOND
+        if w.failures == 1 { std.sys.Stdio.eprintln("pasto: wl-paste stopped, so nothing is captured until it's back. Trying again.") }
+    }
+    if now < w.retry_at { return }
+    if Toolbox.find("wl-paste").is_none() {
+        if w.failures == 0 { std.sys.Stdio.eprintln("pasto: wl-paste isn't installed, so nothing is captured. Install wl-clipboard.") }
+        w.failures += 1
+        w.retry_at = now + 60 * SECOND
+        return
+    }
+    let argv: Vec<str> = []
+    if Toolbox.find("setpriv") is .Some(path) { for a in [path, "--pdeathsig", "TERM", "--"] { argv.push(a.clone()) } }
+    argv.push(Toolbox.find("wl-paste") ?? "wl-paste")
+    argv.push("--watch")
+    for a in command { argv.push(a.clone()) }
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..] { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Inherit
+    w.began = now
+    w.reported = false
+    match try std.sys.spawn_io(cmd, options) {
+        .Ok(c) => { keep(mut w, move c) },
+        .Err(e) => {
+            w.failures += 1
+            w.retry_at = now + 60 * SECOND
+            std.sys.Stdio.eprintln("pasto: can't watch the clipboard: ${e.kind.message()}")
+        },
+    }
+}

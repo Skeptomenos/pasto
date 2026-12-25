@@ -1,0 +1,141 @@
+/// Wayland and Hyprland, through `wl-copy`, `wl-paste`, `hyprctl`, `wtype` and `tesseract`. Whatever
+/// isn't installed is reported or done without.
+namespace pasto.platform.linux
+
+const MAX_ANSWER: u64 = 4_194_304
+
+/// Writes with `wl-copy`, which can offer one type; text types are also offered as plain text.
+pub layer WlCopy: pasto.Clipboard needs { pasto.capture.OwnWrites, Toolbox, std.sys.Process } {
+    fn write(formats: [pasto.Format]) fails { pasto.DesktopError } { wl_copy(formats)? }
+}
+
+/// The one format to offer: the plainest text or the files, or else the first.
+priv fn pick(formats: [pasto.Format]) -> Option<pasto.Format> {
+    let best: Option<pasto.Format> = .None
+    for f in formats { if best.is_none() || f.mime.starts_with("text/") { best = .Some(f.clone()) } }
+    best
+}
+
+priv fn wl_copy(formats: [pasto.Format]) needs { pasto.capture.OwnWrites, Toolbox, std.sys.Process } fails { pasto.DesktopError } {
+    let .Some(f) = pick(formats) else { fail pasto.DesktopError { message: "There's nothing to copy" } }
+    if Toolbox.find("wl-copy").is_none() { fail pasto.DesktopError { message: "Can't use the clipboard: wl-copy isn't installed. Install wl-clipboard." } }
+    pasto.capture.OwnWrites.note(f.data)
+    if !hand_over("wl-copy", ["--type", f.mime.clone()], f.data) {
+        let _ = pasto.capture.OwnWrites.take([f])
+        fail pasto.DesktopError { message: "Can't write the clipboard: wl-copy failed. Is a Wayland session running?" }
+    }
+}
+
+// The window in front, and typing into it
+
+@derive(std.Json)
+priv struct Window {
+    @std.Json(rename: "address", default: true) address: Option<str>,
+    @std.Json(rename: "class", default: true) class: Option<str>,
+    @std.Json(rename: "initialClass", default: true) initial_class: Option<str>,
+    @std.Json(rename: "title", default: true) title: Option<str>,
+}
+
+/// Terminals, which paste with Ctrl+Shift+V. Matched against the window's class.
+const TERMINALS: [str; 20] = [
+    "alacritty", "kitty", "foot", "footclient", "ghostty", "wezterm", "konsole", "gnome-terminal",
+    "ptyxis", "kgx", "xterm", "urxvt", "rio", "contour", "terminator", "tilix", "terminology",
+    "xfce4-terminal", "warp", "blackbox",
+]
+
+priv fn hyprctl(args: Vec<str>) -> Option<str> needs { Toolbox, std.sys.Process } {
+    let said = run("hyprctl", args, [], MAX_ANSWER, 2)?
+    if said.ok { .Some(said.text()) } else { .None }
+}
+
+priv fn active_window() -> Option<Window> needs { Toolbox, std.sys.Process } {
+    (try std.json.decode<Window>(hyprctl(["activewindow", "-j"])?)).ok()
+}
+
+priv fn is_terminal(class: str) -> bool {
+    let name = class.lower()
+    for t in TERMINALS { if name == t || name.ends_with(".$t") { return true } }
+    name.contains("terminal")
+}
+
+/// Pastes with `wtype` into the window Hyprland has focused.
+pub layer Wtype: pasto.platform.Typist needs { Toolbox, std.sys.Process } {
+    fn blocked() -> Option<pasto.PasteBlock> {
+        if Toolbox.find("wtype").is_none() { return .Some(pasto.PasteBlock { reason: "wtype is not installed", fix: "Install wtype to let Pasto paste for you." }) }
+        if !Toolbox.on_wayland() {
+            return .Some(pasto.PasteBlock { reason: "no Wayland session was found", fix: "Start Pasto from your desktop session." })
+        }
+        .None
+    }
+    fn find_app(query: str) -> Option<str> { find_window(query) }
+    fn focus(target: str) -> bool {
+        if active_window() is .Some(w) && w.address == .Some(target.clone()) { return true }
+        let _ = hyprctl(["dispatch", "focuswindow", "address:$target"])
+        false
+    }
+    fn type_paste() fails { pasto.DesktopError } {
+        let class = if active_window() is .Some(w) { w.class ?? "" } else { "" }
+        let keys: Vec<str> = if is_terminal(class) { ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"] } else { ["-M", "ctrl", "-k", "v", "-m", "ctrl"] }
+        if !(run("wtype", keys, [], MAX_ANSWER, 5) is .Some(said) && said.ok) {
+            fail pasto.DesktopError { message: "Copied to the clipboard, but wtype couldn't type the paste shortcut" }
+        }
+    }
+}
+
+/// The address of the window whose class or title is `query`, or else whose class contains it.
+priv fn find_window(query: str) -> Option<str> needs { Toolbox, std.sys.Process } {
+    let all = (try std.json.decode<Vec<Window>>(hyprctl(["clients", "-j"])?)).ok()?
+    let needle = query.lower()
+    for w in all {
+        for name in [w.class.clone(), w.initial_class.clone(), w.title.clone()] { if name is .Some(n) && n.lower() == needle { return w.address.clone() } }
+    }
+    for w in all { if w.class is .Some(c) && c.lower().contains(needle) { return w.address.clone() } }
+    .None
+}
+
+/// The app in front: its window class, and its name and desktop file when it has one. `None` when
+/// that's Pasto itself or can't be told.
+pub fn front_app() -> Option<pasto.store.SourceApp> needs { Toolbox, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let class = pasto.text.non_blank(active_window()?.class)?
+    if class.lower().contains("pasto") { return .None }
+    let app = pasto.store.SourceApp { id: .Some(class.clone()), name: .Some(class.clone()) }
+    for dir in data_dirs() {
+        for file in [class.clone(), class.lower()] {
+            let path = std.path.join(dir, "applications/$file.desktop")
+            let entry: Option<str> = try std.sys.Fs.read_text(path)
+            let .Some(entry) = entry else { continue }
+            app.path = .Some(path)
+            app.name = .Some(entry_name(entry) ?? class)
+            return .Some(app)
+        }
+    }
+    .Some(app)
+}
+
+priv fn data_dirs() -> Vec<str> needs { std.sys.Env } {
+    let own = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "/", ".local/share")
+    let out: Vec<str> = [own]
+    for dir in (std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share").split(":") { if dir.starts_with("/") { out.push(dir.clone()) } }
+    out
+}
+
+/// The `Name` in a desktop file's main group.
+priv fn entry_name(entry: str) -> Option<str> {
+    let main = false
+    for line in entry.lines() {
+        if line.starts_with("[") { main = line.starts_with("[Desktop Entry]") }
+        if main && (try std.text.strip_prefix(line, "Name=")) is .Ok(name) { return pasto.text.non_blank(.Some(name.clone())) }
+    }
+    .None
+}
+
+/// Text recognition with `tesseract`, when it's installed.
+pub layer Tesseract: pasto.platform.Reader needs { Toolbox, std.sys.Process } {
+    fn recognize(picture: [u8]) -> Option<str> {
+        let said = run("tesseract", ["-", "-"], picture, MAX_ANSWER, 45)?
+        if said.ok { .Some(said.text()) } else { .None }
+    }
+}
+
+/// Linux desktops have no shared sound for this.
+pub layer Silent: pasto.platform.Chime { fn play() {} }

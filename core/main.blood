@@ -1,5 +1,27 @@
+/// The `pasto` program: the command line, the daemon, the MCP server and the daemon's own helpers.
 namespace pasto
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("pasto 0.6.0\n")?
+/// What the operating system provides.
+priv bundle System = {
+    std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemFs, std.sys.SystemEnv,
+    std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.SystemProcess,
+}
+
+pub fn main() -> u8 {
+    provide { System, pasto.platform.mac.System, pasto.capture.OwnWrites.Live } {
+        std.sys.Process.ignore_sigpipe()
+        provide { pasto.platform.linux.ToolsOn(std.sys.Env.var("PATH") ?? "", std.sys.Env.var("WAYLAND_DISPLAY")) } {
+            if std.os.target() is .MacOs {
+                provide {
+                    pasto.platform.mac.Pasteboard(pasto.program.trial_pasteboard()), pasto.platform.mac.Keyboard,
+                    pasto.platform.mac.VisionReader, pasto.platform.mac.Tink, pasto.platform.mac.Pictures,
+                } { pasto.program.run() }
+            } else {
+                provide {
+                    pasto.platform.linux.WlCopy, pasto.platform.linux.Wtype, pasto.platform.linux.Tesseract,
+                    pasto.platform.linux.Silent, pasto.Images.Native,
+                } { pasto.program.run() }
+            }
+        }
+    }
 }

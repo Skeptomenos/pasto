@@ -114,13 +114,13 @@ priv fn push_folded(mut out: str, c: u32) {
     if c >= 0xC0 && c <= 0x17F {
         let base = LATIN_BASES.byte((c - 0xC0).to_u64())
         if base != '.' {
-            out.push_byte(base)
+            out.push_byte(base & 127)
             return
         }
     }
     let f = std.text.fold_char(std.text.Char(c))
     let base = vietnamese_base(f)
-    if base != 0 { out.push_byte(base) } else { out.push_scalar(f) }
+    if base != 0 { out.push_byte(base & 127) } else { out.push_scalar(f) }
 }
 
 /// Base letters of U+1E00 to U+1EF9, already in lower case, for the ranges people type.

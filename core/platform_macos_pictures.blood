@@ -1,0 +1,66 @@
+/// Measuring and shrinking pictures with ImageIO, which reads everything macOS copies: TIFF, HEIC,
+/// AVIF and the rest. It also turns photos the right way up.
+namespace pasto.platform.mac
+
+pub shareable extern service ImageIo {
+    @objc_class("NSNumber") fn number_class() -> Obj
+    @objc_class("NSMutableDictionary") fn options_class() -> Obj
+    @objc("numberWithLongLong:") fn number(cls: Obj, n: i64) -> Option<Obj>
+    @objc("longLongValue") fn value(number: Obj) -> i64
+    @objc("setObject:forKey:") fn set(options: Obj, value: Obj, key: Obj)
+    @objc("objectForKey:") fn get(properties: Obj, key: Obj) -> Option<Obj>
+    @objc("initWithData:") fn image_from_data(image: Obj, data: Obj) -> Option<Obj>
+
+    fn source(data: Obj, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateWithData"
+    fn properties(source: Obj, index: u64, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCopyPropertiesAtIndex"
+    fn thumbnail(source: Obj, index: u64, options: Obj) -> Option<Obj> = "CGImageSourceCreateThumbnailAtIndex"
+}
+
+/// Anything larger is left alone rather than filling the memory.
+const MAX_PIXELS: i64 = 200_000_000
+
+/// A picture's size as it's shown, which for a photo may be its stored size turned on its side.
+pub fn picture_size(bytes: [u8]) -> Option<pasto.ImageSize> needs { Cocoa, ImageIo } { size_in(open_picture(bytes)?) }
+
+/// Core Foundation's functions hand over what they create; the pool gives it back.
+priv fn open_picture(bytes: [u8]) -> Option<Obj> needs { Cocoa, ImageIo } { Cocoa.autorelease(ImageIo.source(ns_data(bytes)?, .None)?) }
+
+priv fn size_in(source: Obj) -> Option<pasto.ImageSize> needs { Cocoa, ImageIo } {
+    let about = Cocoa.autorelease(ImageIo.properties(source, 0, .None)?)?
+    let width = number_in(about, "PixelWidth")?
+    let height = number_in(about, "PixelHeight")?
+    if width <= 0 || height <= 0 || height > MAX_PIXELS / width { return .None }
+    // Orientations 5 to 8 are the ones lying on their side.
+    if (number_in(about, "Orientation") ?? 1) >= 5 { .Some(pasto.ImageSize { width: height, height: width }) } else { .Some(pasto.ImageSize { width, height }) }
+}
+
+priv fn number_in(about: Obj, key: str) -> Option<i64> needs { Cocoa, ImageIo } { .Some(ImageIo.value(ImageIo.get(about, ns_string(key)?)?)) }
+
+/// The picture as a PNG, the right way up and no longer than `max_side`.
+pub fn shrunk(bytes: [u8], max_side: u64) -> Option<Vec<u8>> needs { Cocoa, AppKit, ImageIo } {
+    let source = open_picture(bytes)?
+    let size = size_in(source)?
+    let side = std.num.min(max_side.to_i64(), std.num.max(size.width, size.height))
+    let options = Cocoa.dictionary(ImageIo.options_class())?
+    let wanted: [(str, i64); 3] = [
+        ("kCGImageSourceCreateThumbnailFromImageAlways", 1),
+        ("kCGImageSourceCreateThumbnailWithTransform", 1),
+        ("kCGImageSourceThumbnailMaxPixelSize", side),
+    ]
+    for o in wanted { ImageIo.set(options, ImageIo.number(ImageIo.number_class(), o.1)?, ns_string(o.0)?) }
+    png_of_picture(Cocoa.autorelease(ImageIo.thumbnail(source, 0, options)?)?)
+}
+
+/// What only AppKit can draw, such as the first page of a PDF, as a PNG.
+pub fn drawn(bytes: [u8]) -> Option<Vec<u8>> needs { Cocoa, AppKit, ImageIo } {
+    let image = ImageIo.image_from_data(Cocoa.alloc(AppKit.image_class())?, ns_data(bytes)?)?
+    let _ = Cocoa.autorelease(image)
+    png_of(AppKit.tiff(image)?)
+}
+
+/// A `CGImage` as a PNG.
+pub fn png_of_picture(picture: Obj) -> Option<Vec<u8>> needs { Cocoa, AppKit } {
+    let rep = AppKit.bitmap_of(Cocoa.alloc(AppKit.bitmap_class())?, picture)?
+    let _ = Cocoa.autorelease(rep)
+    .Some(bytes_of(AppKit.encode(rep, PNG_FILE, Cocoa.dictionary(Cocoa.dictionary_class())?)?))
+}

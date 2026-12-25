@@ -133,6 +133,9 @@ test "help, version, daemon and mcp" {
     assert pasto.cli.parse(["list", "-h"], { => .None })? is .Help
     assert pasto.cli.parse(["version"], { => .None })? is .Version
     assert pasto.cli.parse(["daemon", "--no-capture"], { => .None })? == .Daemon { capture: false, socket: .None }
+    assert pasto.cli.parse(["import-legacy"], { => .None })? == .ImportLegacy { path: .None, socket: .None }
+    assert pasto.cli.parse(["import-legacy", "/old/Pasto.sqlite"], { => .None })? == .ImportLegacy { path: .Some("/old/Pasto.sqlite"), socket: .None }
+    assert (try pasto.cli.parse(["import-legacy", "a", "b"], { => .None })).is_err()
     assert pasto.cli.parse(["mcp"], { => .None })? == .Mcp { http: false, host: "127.0.0.1", port: 19845, socket: .None }
     assert pasto.cli.parse(["mcp", "--port", "2000", "--socket", "/s"], { => .None })?
         == .Mcp { http: true, host: "127.0.0.1", port: 2000, socket: .Some("/s") }

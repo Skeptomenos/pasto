@@ -1,0 +1,129 @@
+/// The desktop services on macOS.
+namespace pasto.platform.mac
+
+/// The parts of macOS that the services call.
+pub bundle System = { Cocoa, AppKit, Session, Vision, ImageIo }
+
+/// The pasteboard to use: the shared one, or the one called `board`, so that a trial run can't touch
+/// what the user copied.
+priv fn chosen(board: Option<str>) -> Option<Obj> needs { Cocoa, AppKit } {
+    if board is .Some(name) { return AppKit.named(AppKit.pasteboard_class(), ns_string(name)?) }
+    AppKit.general(AppKit.pasteboard_class())
+}
+
+pub layer Pasteboard(board: Option<str>): pasto.Clipboard needs { Cocoa, AppKit } {
+    fn write(formats: [pasto.Format]) fails { pasto.DesktopError } {
+        let wrote = in_pool() { if chosen(board) is .Some(pb) { write(pb, formats) } else { false } }
+        if !wrote { fail pasto.DesktopError { message: "macOS didn't let Pasto write the clipboard" } }
+    }
+}
+
+/// Types ⌘V, for which macOS wants Accessibility permission. An app's handle is its process number.
+pub layer Keyboard: pasto.platform.Typist needs { Cocoa, Session } {
+    fn blocked() -> Option<pasto.PasteBlock> {
+        if Session.is_trusted() { return .None }
+        .Some(pasto.PasteBlock {
+            reason: "Accessibility permission is required to simulate ⌘V",
+            fix: "Enable Pasto in System Settings → Privacy & Security → Accessibility.",
+        })
+    }
+    fn find_app(query: str) -> Option<str> {
+        let found = in_pool() { find_app(query) }
+        if found is .Some(pid) { .Some("$pid") } else { .None }
+    }
+    fn focus(target: str) -> bool {
+        let pid = (try std.num.parse_i32(target)).ok() ?? return true
+        in_pool() { focus(pid) }
+    }
+    fn type_paste() fails { pasto.DesktopError } {
+        if !type_paste() { fail pasto.DesktopError { message: "Copied to the clipboard, but macOS didn't let Pasto type ⌘V" } }
+    }
+}
+
+pub layer VisionReader: pasto.platform.Reader needs { Cocoa, AppKit, Vision } {
+    fn recognize(picture: [u8]) -> Option<str> { in_pool() { recognize(picture) } }
+}
+
+pub layer Tink: pasto.platform.Chime needs { Cocoa, Session } {
+    fn play() { in_pool() { play_tink() } }
+}
+
+/// ImageIO first, then Blood's own picture code, and AppKit for what's drawn rather than made of
+/// pixels, such as PDF.
+pub layer Pictures: pasto.Images needs { Cocoa, AppKit, ImageIo } {
+    fn size(bytes: [u8]) -> Option<pasto.ImageSize> { size_of(bytes) }
+    fn thumbnail(bytes: [u8], max_side: u64) -> Option<Vec<u8>> { thumbnail_of(bytes, max_side) }
+}
+
+priv fn size_of(bytes: [u8]) -> Option<pasto.ImageSize> needs { Cocoa, AppKit, ImageIo } {
+    let measured = in_pool() { picture_size(bytes) }
+    if measured is .Some(size) { return .Some(size) }
+    provide { pasto.Images.Native } {
+        if pasto.Images.size(bytes) is .Some(size) { return .Some(size) }
+        let png = in_pool() { drawn(bytes) }
+        pasto.Images.size(png ?? return .None)
+    }
+}
+
+/// ImageIO shrinks the picture; Blood's code then stores it as JPEG, or as PNG if it's see-through.
+priv fn thumbnail_of(bytes: [u8], max_side: u64) -> Option<Vec<u8>> needs { Cocoa, AppKit, ImageIo } {
+    let small = in_pool() { shrunk(bytes, max_side) }
+    provide { pasto.Images.Native } {
+        if small is .Some(png) { return pasto.Images.thumbnail(png, max_side) }
+        if pasto.Images.thumbnail(bytes, max_side) is .Some(done) { return .Some(done) }
+        let png = in_pool() { drawn(bytes) }
+        pasto.Images.thumbnail(png ?? return .None, max_side)
+    }
+}
+
+priv struct Seen {
+    /// The pasteboard's change count when it was last looked at.
+    count: i64,
+    /// The colours of the apps met so far, by identifier.
+    colors: Vec<(str, Option<str>)>,
+}
+
+/// Looks at the pasteboard's change count twice a second, as there's no way to be told.
+pub layer Poll(board: Option<str>): pasto.platform.Capture needs { Cocoa, AppKit, Session, std.sys.Process, std.sys.Fs } {
+    let seen: Shared<Mutex<Seen>> = Shared.new_mutex<Seen>(Seen { count: 0, colors: [] })
+
+    fn start() { seen.with_mutex { mut s => { s.count = in_pool() { count_of(board) } } } }
+    fn poll(settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip> {
+        seen.with_mutex { mut s => look(mut s, board, settings) }
+    }
+    fn interval() -> u64 { 500_000_000 }
+}
+
+priv fn count_of(board: Option<str>) -> i64 needs { Cocoa, AppKit } {
+    if chosen(board) is .Some(pb) { AppKit.change_count(pb) } else { 0 }
+}
+
+priv fn look(mut s: Seen, board: Option<str>, settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip>
+    needs { Cocoa, AppKit, Session, std.sys.Process, std.sys.Fs }
+{
+    let count = in_pool() { count_of(board) }
+    if count == s.count { return .None }
+    s.count = count
+    let front = in_pool() { front_app() }
+    let source: Option<pasto.store.SourceApp> = if front is .Some(f) { .Some(f.0.clone()) } else { .None }
+    if !pasto.ingest.accepts(settings, source) { return .None }
+    let clip = in_pool() { read_from(board, settings) }?
+    if front is .Some(f) { clip.source = .Some(pasto.store.SourceApp { color_hex: color_of(mut s, f.0, f.1), ..f.0.clone() }) }
+    .Some(clip)
+}
+
+priv fn read_from(board: Option<str>, settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip> needs { Cocoa, AppKit, std.sys.Fs } {
+    read(chosen(board)?, settings)
+}
+
+priv fn color_of(mut s: Seen, app: pasto.store.SourceApp, pid: i32) -> Option<str> needs { Cocoa, AppKit, Session } {
+    let key = (app.id ?? app.path ?? "").clone()
+    if pasto.platform.known_color(key) is .Some(c) { return .Some(c) }
+    for c in s.colors { if c.0 == key { return c.1.clone() } }
+    let icon = in_pool() { icon_png(pid) }
+    let found: Option<str> = if icon is .Some(png) { pasto.platform.icon_color(png) } else { .None }
+    // The blue the Swift app falls back on.
+    let color: Option<str> = .Some(found ?? pasto.color.BLUE.clone())
+    s.colors.push((key, color.clone()))
+    color
+}

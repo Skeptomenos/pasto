@@ -122,7 +122,8 @@ priv fn call(method: str, params: str, fallback: str, mut version: Option<str>) 
             initialized(agreed)
         },
         "ping" => "{}",
-        "tools/list" => TOOLS.clone(),
+        // A message may not contain line breaks over standard input.
+        "tools/list" => TOOLS.replace("\n", ""),
         "tools/call" => {
             let .Some(name) = text_arg(params, "name") else { fail jsonrpc.RpcError.invalid_params("Missing tool name") }
             std.json.encode<ToolResult>(call_tool(name, raw_arg(params, "arguments") ?? "{}"))

@@ -1,0 +1,212 @@
+/// What the daemon does with its state: runs requests, takes in clips, and sends helpers to look up
+/// links and read pictures.
+namespace pasto.daemon
+
+const SECOND: u64 = 1_000_000_000
+/// How often the history limit and the auto-delete setting are applied.
+const CLEAN_EVERY: u64 = 300_000_000_000
+const MAX_HELPERS: u64 = 2
+/// More than this many lookups in waiting means a burst of copies; the oldest are given up.
+const MAX_WAITING: u64 = 64
+const HELPER_TIME: u64 = 60_000_000_000
+
+/// How to start a helper.
+priv struct Setup { program: str, socket: str, token: str }
+
+priv struct Helper { child: std.sys.IoChild, until: u64 }
+
+priv struct Live {
+    state: pasto.commands.State,
+    helpers: Vec<Helper>,
+    waiting: Vec<pasto.commands.Wanted>,
+    next_clean: u64,
+    next_look: u64,
+}
+
+/// Runs requests against the store, and everything else that touches the same state. Helpers are
+/// `program`, this same program, told to report to `socket` with `token`, which tells them from
+/// those of an earlier daemon.
+pub layer Core(program: str, socket: str, token: str, store_path: str, home: str): pasto.server.Backend, pasto.server.Chores
+    needs {
+        sql.Db, pasto.Clipboard, pasto.Paste, pasto.Drawer, pasto.Images, pasto.server.Hub, pasto.capture.OwnWrites,
+        pasto.platform.Capture, pasto.platform.PasteQueue, pasto.platform.Chime,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio,
+    }
+{
+    let live: Shared<Mutex<Live>> = begin(store_path, socket, home)
+    defer end(move live)
+
+    fn run(request: pasto.protocol.Request) -> pasto.protocol.Response {
+        live.with_mutex { mut l =>
+            let response = pasto.commands.execute(mut l.state, request)
+            settle(mut l)
+            response
+        }
+    }
+    fn run_due() -> u64 { live.with_mutex { mut l => do_chores(mut l, Setup { program: program.clone(), socket: socket.clone(), token: token.clone() }) } }
+    fn internal(command: str, line: str) -> Option<pasto.protocol.Response> {
+        if command == pasto.capture.IMPORTED {
+            live.with_mutex { mut l => tell_all(mut l) }
+            return .Some(pasto.server.success("Noted"))
+        }
+        if command != pasto.capture.CLIP && command != pasto.capture.PICTURE && command != pasto.capture.FOUND { return .None }
+        .Some(live.with_mutex { mut l => take_report(mut l, token, line) })
+    }
+}
+
+priv fn begin(store_path: str, socket: str, home: str) -> Shared<Mutex<Live>> {
+    let state = pasto.commands.State.new("ipc", pasto.commands.Paths { store: store_path.clone(), socket: socket.clone(), home: home.clone() })
+    Shared.new_mutex<Live>(Live { state, helpers: [], waiting: [], next_clean: 0, next_look: 0 })
+}
+
+/// Ends the helpers along with the daemon.
+priv fn end(move live: Shared<Mutex<Live>>) needs { std.sys.Process } {
+    Shared.release_mutex_with<Live>(move live) { move l =>
+        let Live { helpers, .. } = move l
+        for h in move helpers {
+            let Helper { child, .. } = move h
+            std.sys.IoChild.abort(move child)
+        }
+    }
+}
+
+/// Has every UI read everything again, after `pasto import-legacy` changed the store.
+priv fn tell_all(mut l: Live) needs { pasto.server.Hub } {
+    for event in [pasto.commands.ITEMS_CHANGED, pasto.commands.PINBOARDS_CHANGED, pasto.commands.SETTINGS_CHANGED] { l.state.note(event) }
+    settle(mut l)
+}
+
+/// Passes on the events and lookups that the last piece of work caused.
+priv fn settle(mut l: Live) needs { pasto.server.Hub } {
+    for event in l.state.take_events() { pasto.server.Hub.emit(event) }
+    for w in l.state.take_wanted() { l.waiting.push(w.clone()) }
+    while l.waiting.len() > MAX_WAITING { l.waiting.remove(0) ?? break }
+}
+
+/// Does what's due and answers how long until there's more.
+priv fn do_chores(mut l: Live, setup: Setup) -> u64
+    needs {
+        sql.Db, pasto.Clipboard, pasto.Images, pasto.server.Hub, pasto.platform.Capture, pasto.platform.PasteQueue, pasto.platform.Chime,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio,
+    }
+{
+    let wait = CLEAN_EVERY
+    match try pasto.platform.PasteQueue.run_due() {
+        .Ok(.Some(ns)) => { wait = std.num.min(wait, ns) },
+        .Ok(.None) => (),
+        .Err(e) => log(e.message),
+    }
+    let now = std.sys.Clock.now()
+    if now >= l.next_clean {
+        l.next_clean = now + CLEAN_EVERY
+        if (try pasto.ingest.maintain(mut l.state)) is .Err(e) { log(e.message) }
+    }
+    if now >= l.next_look {
+        l.next_look = now + pasto.platform.Capture.interval()
+        match try pasto.store.settings() {
+            .Ok(settings) => if pasto.platform.Capture.poll(settings) is .Some(clip) { store(mut l, clip) },
+            .Err(e) => log(pasto.store.query_error(e).message),
+        }
+    }
+    settle(mut l)
+    run_helpers(mut l, setup)
+    if !l.helpers.is_empty() { wait = std.num.min(wait, SECOND) }
+    let after = std.sys.Clock.now()
+    std.num.min(wait, std.num.min(left(l.next_clean, after), left(l.next_look, after)))
+}
+
+priv fn left(at: u64, now: u64) -> u64 { if at > now { at - now } else { 0 } }
+
+priv fn log(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("pasto: $message") }
+
+/// Adds a clip to the history as the settings allow.
+priv fn store(mut l: Live, clip: pasto.ingest.Clip)
+    needs { sql.Db, pasto.Clipboard, pasto.Images, pasto.platform.Chime, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+{
+    match try pasto.ingest.clip(mut l.state, clip) {
+        .Ok(.Some(kept)) => {
+            if kept.warning is .Some(w) { log(w) }
+            if (try pasto.store.settings()) is .Ok(s) && s.sound_effects_enabled == .Some(true) { pasto.platform.Chime.play() }
+        },
+        .Ok(.None) => (),
+        .Err(e) => log(e.message),
+    }
+}
+
+/// Ends helpers that are done or late, and starts the next ones.
+priv fn run_helpers(mut l: Live, setup: Setup) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let all = std.mem.take(mut l.helpers)
+    for h in move all {
+        if h.until > now && (try std.sys.IoChild.try_wait(mut h.child)) is .Ok(.None) {
+            l.helpers.push(move h)
+        } else {
+            let Helper { child, .. } = move h
+            std.sys.IoChild.abort(move child)
+        }
+    }
+    while l.helpers.len() < MAX_HELPERS && !l.waiting.is_empty() {
+        let next = l.waiting.remove(0) ?? break
+        let cmd = std.sys.command(setup.program)
+        for a in ["enrich", setup.socket.clone(), setup.token.clone(), next.id.clone()] { std.sys.arg(mut cmd, a) }
+        let options = std.sys.SpawnOptions.piped()
+        options.stdout = .Null
+        options.stderr = .Null
+        match try std.sys.spawn_io(cmd, options) {
+            .Ok(child) => {
+                // The link goes over standard input: arguments can be seen by other users.
+                std.sys.IoChild.write_all(mut child, std.bytes.of_str(next.url ?? "")) ?? ()
+                std.sys.IoChild.close_stdin(mut child)
+                l.helpers.push(Helper { child: move child, until: now + HELPER_TIME })
+            },
+            .Err(e) => log("can't look up a clip: ${e.kind.message()}"),
+        }
+    }
+}
+
+/// Takes what a helper found or read, or gives it the picture it asks for.
+priv fn take_report(mut l: Live, token: str, line: str) -> pasto.protocol.Response
+    needs {
+        sql.Db, pasto.Clipboard, pasto.Images, pasto.server.Hub, pasto.capture.OwnWrites, pasto.platform.Capture, pasto.platform.Chime,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio,
+    }
+{
+    let .Ok(r) = try std.json.decode<pasto.capture.Report>(line) else { return pasto.server.failure("Malformed report") }
+    if r.token != token { return pasto.server.failure("This helper belongs to another Pasto daemon") }
+    let done = try handle_report(mut l, r)
+    settle(mut l)
+    match done {
+        .Ok(response) => response.clone(),
+        .Err(e) => pasto.server.failure(e.message),
+    }
+}
+
+priv fn handle_report(mut l: Live, r: pasto.capture.Report) -> pasto.protocol.Response
+    needs {
+        sql.Db, pasto.Clipboard, pasto.Images, pasto.capture.OwnWrites, pasto.platform.Capture, pasto.platform.Chime,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio,
+    }
+    fails { pasto.store.StoreError }
+{
+    let id = r.id ?? ""
+    if r.command == pasto.capture.PICTURE {
+        let .Some(picture) = pasto.ingest.image_for_ocr(id)? else { return pasto.server.failure("No such picture") }
+        return pasto.protocol.Response { raw_image_base64: .Some(pasto.text.base64(picture.data)), ..pasto.server.success("") }
+    }
+    if r.command == pasto.capture.FOUND {
+        if r.text is .Some(text) { pasto.ingest.set_ocr(mut l.state, id, text)? }
+        if r.url is .Some(url) {
+            let picture: Option<Vec<u8>> = if r.picture is .Some(p) { .Some(pasto.capture.from_base64(p)) } else { .None }
+            pasto.ingest.set_link(mut l.state, id, url, r.title, picture)?
+        }
+        return pasto.server.success("Noted")
+    }
+    let formats = [ p.format() for p in r.formats ?? [] ]
+    if pasto.platform.Capture.is_leftover() { return pasto.server.success("Not new") }
+    if pasto.capture.OwnWrites.take(formats) { return pasto.server.success("Pasto's own") }
+    let source: Option<pasto.store.SourceApp> = if r.app is .Some(a) {
+        .Some(pasto.store.SourceApp { id: a.id.clone(), name: a.name.clone(), path: a.path.clone() })
+    } else { .None }
+    store(mut l, pasto.capture.clip_of(formats, source))
+    pasto.server.success("Noted")
+}

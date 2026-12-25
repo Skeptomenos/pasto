@@ -1,0 +1,139 @@
+/// These run only on a Mac, and use a pasteboard of their own.
+namespace pasto.platform.mac_tests
+
+/// The calls and files a test needs.
+priv bundle Live = { pasto.platform.mac.Cocoa, pasto.platform.mac.AppKit, pasto.platform.mac.Session, pasto.platform.mac.Vision, pasto.platform.mac.ImageIo, std.sys.SystemFs }
+
+/// Runs `f` with a private pasteboard, and answers `false` when there is none.
+priv fn with_pasteboard(f: |pasto.platform.mac.Obj| -> bool) -> bool needs { pasto.platform.mac.Cocoa, pasto.platform.mac.AppKit } {
+    pasto.platform.mac.in_pool() {
+        match pasto.platform.mac.AppKit.unique(pasto.platform.mac.AppKit.pasteboard_class()) {
+            .Some(pb) => {
+                let ok = f(pb)
+                pasto.platform.mac.AppKit.release_globally(pb)
+                ok
+            },
+            .None => false,
+        }
+    }
+}
+
+/// Puts `formats` on `pb` the way another app would, without Pasto's mark.
+priv fn put(pb: pasto.platform.mac.Obj, formats: Vec<(str, Vec<u8>)>) needs { pasto.platform.mac.Cocoa, pasto.platform.mac.AppKit } {
+    let _ = pasto.platform.mac.AppKit.clear(pb)
+    for f in formats {
+        if pasto.platform.mac.ns_data(f.1) is .Some(data) && pasto.platform.mac.ns_string(f.0) is .Some(uti) {
+            let _ = pasto.platform.mac.AppKit.set_data(pb, data, uti)
+        }
+    }
+}
+
+@target(os: "macos")
+test "a private pasteboard keeps what Pasto writes, with its mark" {
+    provide { Live } {
+        assert with_pasteboard() { pb =>
+            let text = pasto.Format { mime: pasto.kind.PLAIN.clone(), data: std.bytes.of_str("héllo") }
+            let html = pasto.Format { mime: pasto.kind.HTML.clone(), data: std.bytes.of_str("<b>héllo</b>") }
+            pasto.platform.mac.write(pb, [html, text])
+                && pasto.platform.mac.data_of(pb, "public.utf8-plain-text") == .Some(std.bytes.of_str("héllo"))
+                && pasto.platform.mac.data_of(pb, "public.html") == .Some(std.bytes.of_str("<b>héllo</b>"))
+                && pasto.platform.mac.data_of(pb, pasto.platform.mac.MARKER).is_some()
+                && pasto.platform.mac.read(pb, pasto.settings.defaults()).is_none()
+        }
+    }
+}
+
+@target(os: "macos")
+test "text, rich text and pictures from other apps are read" {
+    provide { Live } {
+        assert with_pasteboard() { pb =>
+            put(pb, [("public.utf8-plain-text", std.bytes.of_str("plain")), ("public.html", std.bytes.of_str("<i>plain</i>"))])
+            let .Some(c) = pasto.platform.mac.read(pb, pasto.settings.defaults()) else { return false }
+            c.text == .Some("plain") && c.html == .Some(std.bytes.of_str("<i>plain</i>")) && c.images.is_empty() && c.files.is_empty()
+        }
+        assert with_pasteboard() { pb =>
+            put(pb, [("public.rtf", std.bytes.of_str("{\\rtf1\\ansi Only \\b rich\\b0 .}"))])
+            let .Some(c) = pasto.platform.mac.read(pb, pasto.settings.defaults()) else { return false }
+            c.text == .Some("Only rich.") && c.rtf.is_some()
+        }
+        let png = pasto.platform_testkit.hello_png()
+        assert with_pasteboard() { pb =>
+            put(pb, [("public.png", png.clone()), ("com.adobe.illustrator.ai", [1, 2, 3])])
+            let .Some(c) = pasto.platform.mac.read(pb, pasto.settings.defaults()) else { return false }
+            c.images.len() == 2 && c.images[0].mime == "image/png" && c.images[0].data == png && c.images[1].mime == "com.adobe.illustrator.ai"
+        }
+    }
+}
+
+@target(os: "macos")
+test "passwords and clips from other devices are skipped unless allowed" {
+    provide { Live } {
+        for mark in ["org.nspasteboard.ConcealedType", "com.apple.is-remote-clipboard"] {
+            assert with_pasteboard() { pb =>
+                put(pb, [("public.utf8-plain-text", std.bytes.of_str("hidden")), (mark.clone(), [])])
+                let open = pasto.settings.defaults()
+                open.ignore_password_managers = .Some(false)
+                open.ignore_remote_clipboard = .Some(false)
+                pasto.platform.mac.read(pb, pasto.settings.defaults()).is_none() && pasto.platform.mac.read(pb, open).is_some()
+            }
+        }
+    }
+}
+
+@target(os: "macos")
+test "files are written and read as files" {
+    provide { Live, std.sys.SystemEnv, std.sys.Random.Live } {
+        let dir = pasto.server_testkit.short_dir()?
+        defer pasto.server_testkit.remove_dir(dir)
+        let path = std.path.join(dir, "a file é.txt")
+        std.sys.write_text(path, "x")?
+        assert with_pasteboard() { pb =>
+            let url = "file://${path.replace(" ", "%20").replace("é", "%C3%A9")}"
+            if !pasto.platform.mac.write(pb, [pasto.Format { mime: pasto.kind.URI_LIST.clone(), data: std.bytes.of_str("$url\r\n") }]) { return false }
+            if pasto.platform.mac.read(pb, pasto.settings.defaults()).is_some() { return false }
+            put(pb, [("public.file-url", std.bytes.of_str(url))])
+            let .Some(c) = pasto.platform.mac.read(pb, pasto.settings.defaults()) else { return false }
+            c.files == [path.clone()]
+        }
+    }
+}
+
+@target(os: "macos")
+test "Vision reads the text in a picture" {
+    provide { Live } {
+        let found = pasto.platform.mac.in_pool() { pasto.platform.mac.recognize(pasto.platform_testkit.hello_png()) }
+        assert found == .Some("Hello Pasto 42")
+        assert pasto.platform.mac.in_pool() { pasto.platform.mac.recognize([1, 2, 3]) }.is_none()
+    }
+}
+
+@target(os: "macos")
+test "the app in front can be asked for" {
+    provide { Live, std.sys.SystemProcess } {
+        // Nothing about the answer is printed or kept: it's what the user is doing.
+        let fine = pasto.platform.mac.in_pool() {
+            match pasto.platform.mac.front_app() {
+                .Some((app, pid)) => pid > 0 && app.name.is_some() && pasto.platform.mac.icon_png(pid).is_some(),
+                .None => true,
+            }
+        }
+        assert fine
+        assert pasto.platform.mac.in_pool() { pasto.platform.mac.find_app("no such app 7f3a") }.is_none()
+        let _ = pasto.platform.mac.Session.is_trusted()
+    }
+}
+
+@target(os: "macos")
+test "macOS measures and shrinks TIFF, PDF and turned photos" {
+    provide { Live } {
+        provide { pasto.platform.mac.Pictures } {
+            assert pasto.Images.size(pasto.platform_testkit.small_tiff()) == .Some(pasto.ImageSize { width: 8, height: 4 })
+            assert pasto.Images.thumbnail(pasto.platform_testkit.small_tiff(), 560).is_some()
+            assert pasto.Images.size(pasto.platform_testkit.turned_jpeg()) == .Some(pasto.ImageSize { width: 20, height: 40 })
+            let .Some(small) = pasto.Images.thumbnail(pasto.platform_testkit.turned_jpeg(), 20) else { fail NotFound {} }
+            assert pasto.Images.size(small) == .Some(pasto.ImageSize { width: 10, height: 20 })
+            assert pasto.Images.thumbnail(pasto.platform_testkit.small_pdf(), 560).is_some()
+            assert pasto.Images.size([1, 2, 3]).is_none() && pasto.Images.thumbnail([1, 2, 3], 560).is_none()
+        }
+    }
+}

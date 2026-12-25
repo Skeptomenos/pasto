@@ -1,0 +1,29 @@
+/// `pasto-import SOURCE DESTINATION`: copies the history of the Swift app into a store of this
+/// version, and prints how much was copied. `pasto import-legacy` does the same from the main program.
+namespace pasto.import_main
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, pasto.store.StoreError } {
+    let args = std.os.args()
+    if args.len() != 2 { fail pasto.store.StoreError { message: "usage: pasto-import SOURCE DESTINATION" } }
+    let r = copy_history(args[0], args[1])?
+    std.sys.Stdio.write_out("items ${r.items}, contents ${r.contents}, pinboards ${r.pinboards}, links ${r.links}, already present ${r.already_present}, skipped ${r.skipped}, missing files ${r.missing_files}\n")?
+    if r.raised_history_limit is .Some(limit) { std.sys.Stdio.write_out("raised the history limit to $limit\n")? }
+    if r.over_limit > 0 { std.sys.Stdio.write_out("${r.over_limit} items are over the largest history limit, so the next new clip will prune them\n")? }
+}
+
+/// Copies the history at `source` into the store at `store`, creating the store if there is none.
+/// The temporary copy of the old database goes next to the new store.
+pub fn copy_history(source: str, store: str) -> pasto.legacy.ImportReport needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { pasto.store.StoreError } {
+    if source == store { fail pasto.store.StoreError { message: "The old history and the new store can't be the same file" } }
+    pasto.store.prepare_file(store)?
+    let dir = std.path.parent(store) ?? "."
+    try {
+        provide { sql.sqlite.Open(store, .{}), pasto.Images.Native } {
+            pasto.store.init()?
+            pasto.legacy.import(source, if dir.is_empty() { "." } else { dir.clone() })?
+        }
+    } catch {
+        pasto.store.StoreError { message } => fail pasto.store.StoreError { message },
+        e => fail pasto.store.open_error(store, e),
+    }
+}

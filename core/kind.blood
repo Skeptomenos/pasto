@@ -164,6 +164,25 @@ pub fn to_uti(format: str) -> str {
     format.clone()
 }
 
+/// The format of image or PDF data, told from its first bytes.
+pub fn sniff(data: [u8]) -> Option<str> {
+    let head = std.text.from_utf8_lossy(data[0..std.num.min(data.len(), 32)])
+    if starts(data, 0, b"\x89PNG") { return .Some("image/png") }
+    if starts(data, 0, b"\xFF\xD8\xFF") { return .Some("image/jpeg") }
+    if starts(data, 0, b"GIF8") { return .Some("image/gif") }
+    if starts(data, 0, b"RIFF") && starts(data, 8, b"WEBP") { return .Some("image/webp") }
+    if starts(data, 0, b"II*\x00") || starts(data, 0, b"MM\x00*") { return .Some("image/tiff") }
+    if starts(data, 0, b"%PDF-") { return .Some("application/pdf") }
+    if starts(data, 4, b"ftyp") && (head.contains("heic") || head.contains("heix") || head.contains("mif1")) { return .Some("image/heic") }
+    if starts(data, 4, b"ftypavif") { return .Some("image/avif") }
+    if starts(data, 0, b"BM") { return .Some("image/bmp") }
+    .None
+}
+
+priv fn starts(data: [u8], at: u64, mark: [u8]) -> bool {
+    data.len() >= at + mark.len() && data[at..at + mark.len()].eq(mark)
+}
+
 pub const PLAIN: str = "text/plain;charset=utf-8"
 pub const RTF: str = "text/rtf"
 pub const HTML: str = "text/html"

@@ -35,6 +35,7 @@ pub const HELP: str = """
       mcp [--http] [--port <p>]  Start MCP server (Streamable HTTP inside the daemon on :19845 by default;
                                  --http runs standalone HTTP, default CLI subcommand runs stdio)
       status                     Show Pasto daemon, IPC socket, SQLite store, and item counts
+      import-legacy [path]       Copy the history of the Swift version of Pasto into this one
       pause | resume             Pause or resume live clipboard monitoring
       open | close               Open or close the bottom Pasto drawer
 
@@ -70,6 +71,8 @@ pub enum Invocation {
     Version
     Mcp { http: bool, host: str, port: u16, socket: Option<str> }
     Daemon { capture: bool, socket: Option<str> }
+    /// Copies the Swift app's history, from `path` or its usual place.
+    ImportLegacy { path: Option<str>, socket: Option<str> }
     Run { request: pasto.protocol.Request, output: Output, socket: Option<str> }
 }
 
@@ -170,6 +173,7 @@ pub fn parse(args: Vec<str>, stdin: () -> Option<str>) -> Invocation fails { Par
         "version" => return .Version,
         "mcp" => return parse_mcp(mut rest, socket)?,
         "daemon" => return parse_daemon(mut rest, socket)?,
+        "import-legacy" => return parse_import(mut rest, socket)?,
         _ => {},
     }
     let request = match command {
@@ -220,6 +224,13 @@ priv fn parse_port(text: str) -> Option<u16> {
     let n = std.num.parse_u64(text) ?? 0
     if n < 1024 || n > 65535 { return .None }
     .Some(n.to_u16())
+}
+
+priv fn parse_import(mut a: Args, socket: Option<str>) -> Invocation fails { ParseError } {
+    let path = a.next()
+    if path is .Some(p) && p.starts_with("-") { bad<()>("Unknown flag '$p' for `pasto import-legacy`")? }
+    if a.next() is .Some(extra) { bad<()>("Unexpected argument '$extra' for `pasto import-legacy`")? }
+    .ImportLegacy { path, socket: socket.clone() }
 }
 
 priv fn parse_daemon(mut a: Args, socket: Option<str>) -> Invocation fails { ParseError } {

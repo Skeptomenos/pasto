@@ -1,0 +1,237 @@
+/// The `pasto` program: works out what the arguments ask for and runs it.
+namespace pasto.program
+
+/// The app that draws the drawer isn't there when there's no daemon.
+priv layer NoDrawer: pasto.Drawer {
+    fn open() -> bool { false }
+    fn close() {}
+}
+
+/// `--no-capture`.
+priv layer NoCapture: pasto.platform.Capture {
+    fn start() {}
+    fn poll(_settings: pasto.protocol.Settings) -> Option<pasto.ingest.Clip> { .None }
+    fn interval() -> u64 { 300_000_000_000 }
+}
+
+/// Runs requests on the store itself, opening it for each one so that nothing else has to wait.
+priv layer Direct(store_path: str, socket: str, home: str): pasto.server.Backend
+    needs {
+        pasto.Clipboard, pasto.platform.Typist, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process,
+    }
+{
+    fn run(request: pasto.protocol.Request) -> pasto.protocol.Response { run_direct(store_path, socket, home, request) }
+}
+
+priv fn run_direct(store_path: str, socket: str, home: str, request: pasto.protocol.Request) -> pasto.protocol.Response
+    needs {
+        pasto.Clipboard, pasto.platform.Typist, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox,
+        std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process,
+    }
+{
+    try {
+        pasto.store.prepare_file(store_path)?
+        provide { sql.sqlite.Open(store_path, .{}), pasto.platform.PasteNow, NoDrawer } {
+            make_ready()?
+            let state = pasto.commands.State.new("offline", pasto.commands.Paths { store: store_path.clone(), socket: socket.clone(), home: home.clone() })
+            let response = pasto.commands.execute(mut state, request)
+            look_up_wanted(mut state)
+            response
+        }
+    } catch {
+        pasto.store.StoreError { message } => pasto.server.failure(message),
+        e => pasto.server.failure(pasto.store.open_error(store_path, e).message),
+    }
+}
+
+/// Looks up links and reads pictures at once, as no daemon will do it later. What fails is left out.
+priv fn look_up_wanted(mut state: pasto.commands.State) needs { sql.Db, pasto.platform.Reader, pasto.Images, pasto.platform.linux.Toolbox, std.sys.Process } {
+    for w in state.take_wanted() {
+        let .Ok(picture) = try pasto.ingest.image_for_ocr(w.id) else { continue }
+        let url = w.url ?? ""
+        let bytes: Vec<u8> = if picture is .Some(p) { p.data.clone() } else { [] }
+        if url.is_empty() && bytes.is_empty() { continue }
+        let found = pasto.capture.find_out(url, bytes)
+        if found.text is .Some(text) { pasto.ingest.set_ocr(mut state, w.id, text) ?? () }
+        if !url.is_empty() { pasto.ingest.set_link(mut state, w.id, url, found.title, found.picture) ?? () }
+    }
+}
+
+/// Creates or upgrades what's in the store.
+priv fn make_ready() needs { sql.Db, std.sys.Clock, std.sys.Random } fails { pasto.store.StoreError, sql.Error } {
+    pasto.store.init()?
+    pasto.store.seed_pinboards(std.sys.Clock.wall().ns)?
+}
+
+priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "/" }
+
+/// The name of a pasteboard for trial runs on macOS, in place of the one that everyone shares.
+pub fn trial_pasteboard() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("PASTO_PASTEBOARD") }
+
+/// The command line, without the program's name.
+priv fn arguments() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    while std.sys.Env.arg(out.len()) is .Some(a) { out.push(a) }
+    out
+}
+
+/// Does what the command line asks for and answers the exit status.
+pub fn run() -> u8
+    needs {
+        pasto.Clipboard, pasto.platform.Typist, pasto.platform.Reader, pasto.platform.Chime, pasto.Images,
+        pasto.platform.linux.Toolbox, pasto.capture.OwnWrites, pasto.platform.mac.System,
+        std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random,
+        std.sys.Stdio, std.sys.Process,
+    }
+{
+    let args = arguments()
+    // The daemon and `wl-paste` start these two; they aren't for people.
+    if args.len() == 4 && args[0] == "enrich" { return status(pasto.capture.enrich(args[1], args[2], args[3])) }
+    if args.len() == 3 && args[0] == "capture-event" {
+        return status(pasto.capture.capture_event(args[1], args[2], std.sys.Env.var("CLIPBOARD_STATE") ?? ""))
+    }
+    let parsed = try pasto.cli.parse(args) { => pasto.cli.stdin_text() }
+    let asked = match parsed {
+        .Ok(i) => i.clone(),
+        .Err(e) => return pasto.cli.show_usage_error(e),
+    }
+    match asked {
+        .Help => pasto.cli.show(pasto.cli.printed(pasto.cli.HELP)),
+        .Version => pasto.cli.show(pasto.cli.printed("pasto 0.6.0\n")),
+        .Daemon { capture, socket } => run_daemon(capture, pasto.server.socket_path(socket)),
+        .ImportLegacy { path, socket } => run_import(path, pasto.server.socket_path(socket)),
+        .Mcp { http, host, port, socket } => {
+            let at = pasto.server.socket_path(socket)
+            provide { Direct(pasto.store.default_path(), at, home()), pasto.server.Backend.Socket(at) } {
+                if http { serve_http(pasto.mcp.Endpoint { host: host.clone(), port }) } else { serve_stdio() }
+            }
+        },
+        .Run { request, output, socket } => {
+            let at = pasto.server.socket_path(socket)
+            provide { Direct(pasto.store.default_path(), at, home()), pasto.server.Backend.Socket(at) } { pasto.cli.run_request(request, output) }
+        },
+    }
+}
+
+priv fn status(ok: bool) -> u8 { if ok { 0 } else { 1 } }
+
+priv fn serve_stdio() -> u8 needs { pasto.server.Backend, std.sys.Stdio } {
+    try {
+        pasto.mcp.run_stdio()?
+        0
+    } catch { std.sys.IoError { kind, .. } => pasto.cli.show_failure("MCP over standard input stopped: ${kind.message()}") }
+}
+
+/// `pasto mcp --http`: MCP on its own, for when the daemon doesn't serve it.
+priv fn serve_http(endpoint: pasto.mcp.Endpoint) -> u8
+    needs { pasto.server.Backend, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
+{
+    provide { pasto.server.Hub.Live, pasto.server.Chores.Idle } {
+        try {
+            let s = pasto.server.Server.new()?
+            defer s.close()
+            s.add_http(endpoint)?
+            std.sys.Stdio.eprintln("Pasto MCP server listening on ${endpoint.url()}")
+            s.run()?
+            0
+        } catch { std.sys.IoError { kind, .. } => pasto.cli.show_failure("Can't serve MCP on port ${endpoint.port}: ${pasto.server.port_trouble(kind)}") }
+    }
+}
+
+/// `pasto daemon`: takes the socket, opens the store and serves until it's told to stop.
+priv fn run_daemon(capture: bool, socket: str) -> u8
+    needs {
+        pasto.Clipboard, pasto.platform.Typist, pasto.platform.Chime, pasto.Images,
+        pasto.platform.linux.Toolbox, pasto.capture.OwnWrites, pasto.platform.mac.System,
+        std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random,
+        std.sys.Stdio, std.sys.Process,
+    }
+{
+    let store_path = pasto.store.default_path()
+    let claimed = try pasto.server.claim(socket)
+    match move claimed {
+        .Err(e) => pasto.cli.show_failure(e.message),
+        .Ok((hold, fd)) => {
+            // Once the server has it, the server closes it; before that, a problem ends the program.
+            let listener = std.os.into_raw(move fd)
+            let problem = try {
+                let program = std.sys.Process.self_path()?
+                let token = std.enc.hex_str(std.sys.Random.bytes(16) ?? [])
+                let watch: Vec<str> = [program.clone(), "capture-event", socket.clone(), token.clone()]
+                pasto.store.prepare_file(store_path)?
+                provide { sql.sqlite.Open(store_path, .{}), pasto.server.Hub.Live, pasto.platform.PasteLater } {
+                    make_ready()?
+                    if !capture {
+                        provide { NoCapture, pasto.daemon.Core(program, socket, token, store_path, home()) } { serve(listener)? }
+                    } else if std.os.target() is .MacOs {
+                        provide { pasto.platform.mac.Poll(trial_pasteboard()), pasto.daemon.Core(program, socket, token, store_path, home()) } { serve(listener)? }
+                    } else {
+                        provide { pasto.platform.linux.WlWatch(watch), pasto.daemon.Core(program, socket, token, store_path, home()) } { serve(listener)? }
+                    }
+                }
+                ""
+            } catch {
+                pasto.store.StoreError { message } => message.clone(),
+                std.sys.IoError { kind, path } => "The daemon stopped: ${kind.message()} ($path)",
+                e => pasto.store.open_error(store_path, e).message,
+            }
+            hold.release()
+            if problem.is_empty() { 0 } else { pasto.cli.show_failure(problem) }
+        },
+    }
+}
+
+/// Serves the socket and MCP until a signal arrives.
+priv fn serve(listener: i32)
+    needs {
+        pasto.server.Backend, pasto.server.Hub, pasto.server.Chores, pasto.platform.Capture,
+        std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals,
+    }
+    fails { std.sys.IoError }
+{
+    let s = pasto.server.Server.new()?
+    defer s.close()
+    s.add_socket(std.os.from_raw(listener))?
+    s.follow_settings()
+    pasto.platform.Capture.start()
+    s.run()?
+}
+
+/// `pasto import-legacy`: copies the Swift app's history.
+priv fn run_import(path: Option<str>, socket: str) -> u8
+    needs { pasto.Images, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let from = ""
+    if path is .Some(p) {
+        from = pasto.cli.expand_home(p)
+    } else if std.os.target() is .MacOs {
+        from = std.path.join(home(), "Library/Application Support/Pasto/Pasto.sqlite")
+    } else {
+        return pasto.cli.show_failure("Say where the old history is: pasto import-legacy <path to Pasto.sqlite>")
+    }
+    let store_path = pasto.store.default_path()
+    try {
+        pasto.store.prepare_file(store_path)?
+        let r = provide { sql.sqlite.Open(store_path, .{}) } {
+            make_ready()?
+            pasto.legacy.import(from, std.path.parent(store_path) ?? ".")?
+        }
+        // A running daemon has the drawer read everything again.
+        let _ = try pasto.capture.tell(socket, pasto.capture.Report { command: pasto.capture.IMPORTED, token: "" })
+        pasto.cli.show(pasto.cli.printed(import_summary(r)))
+    } catch {
+        pasto.store.StoreError { message } => pasto.cli.show_failure(message),
+        e => pasto.cli.show_failure(pasto.store.open_error(store_path, e).message),
+    }
+}
+
+priv fn import_summary(r: pasto.legacy.ImportReport) -> str {
+    let out = "Imported ${r.items} items and ${r.pinboards} Pinboards. The old history wasn't changed.\n"
+    if r.already_present > 0 { out.push("${r.already_present} items were here already.\n") }
+    if r.skipped > 0 { out.push("${r.skipped} items couldn't be read and were left out.\n") }
+    if r.missing_files > 0 { out.push("${r.missing_files} formats were left out, because their files are missing.\n") }
+    if r.raised_history_limit is .Some(n) { out.push("The history limit is now $n, so that nothing is deleted.\n") }
+    if r.over_limit > 0 { out.push("${r.over_limit} items are over the largest history limit, so the next new clip will delete them.\n") }
+    out
+}
