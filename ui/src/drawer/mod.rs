@@ -354,6 +354,7 @@ impl Drawer {
     }
 
     pub fn poll(&mut self, now: f64, _: &mut Tx) -> bool {
+        let mut changed = self.pictures.poll();
         // Wakes can come a hair before the time they were asked for.
         let due = |at: Option<f64>| at.is_some_and(|at| now + 0.002 >= at);
         if due(self.hides_at) {
@@ -366,9 +367,9 @@ impl Drawer {
         if due(self.notice_ends) {
             self.notice_ends = None;
             self.notice = None;
-            return true;
+            changed = true;
         }
-        false
+        changed
     }
 
     /// Closes at once and runs `then` when the compositor has given the focus back, so that a

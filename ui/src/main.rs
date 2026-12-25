@@ -1,6 +1,7 @@
 //! Pasto's interface: the drawer, the Paste Stack and the settings window. The `pasto` daemon owns
 //! the clipboard and the history; everything here goes through its socket.
 
+mod app_icons;
 mod client;
 mod codec;
 mod daemon;
@@ -157,6 +158,7 @@ fn stack_overlay() -> OverlaySpec<StackPanel> {
         .edge(ScreenEdge::Top)
         .align(rune::Align::End)
         .margin(top)
+        .poll(|s, _, _| s.pictures.poll())
         .setup(|s, waker| s.pictures.start(waker));
     #[cfg(any(test, debug_assertions))]
     let spec = spec.scenes(stack::scenes::ALL);

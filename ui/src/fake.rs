@@ -40,6 +40,22 @@ fn id(n: u32) -> String {
     format!("{:08x}-0000-4000-8000-{n:012x}", 0x46f2_0600_u32.wrapping_add(n * 0x0101_0101))
 }
 
+/// A made-up icon for a sample app, as an SVG: a white tile with a shape on it.
+pub fn app_icon(app: &str) -> String {
+    const COLORS: [&str; 6] = ["#34C759", "#FF9F0A", "#0A84FF", "#BF5AF2", "#FF453A", "#00C7BE"];
+    const SHAPES: [&str; 4] = [
+        r#"<circle cx="32" cy="32" r="15"/>"#,
+        r#"<path d="M32 14 50 32 32 50 14 32z"/>"#,
+        r#"<path d="M17 20h30v6H17zm0 9h30v6H17zm0 9h20v6H17z"/>"#,
+        r#"<path d="M32 16 49 46H15z"/>"#,
+    ];
+    let sum: usize = app.bytes().map(usize::from).sum();
+    let (color, shape) = (COLORS[sum % COLORS.len()], SHAPES[sum % SHAPES.len()]);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="4" y="4" width="56" height="56" rx="13" fill="#FFF" stroke="#000" stroke-opacity=".12"/><g fill="{color}">{shape}</g></svg>"##
+    )
+}
+
 pub fn default_settings() -> Settings {
     Settings {
         launch_at_login: Some(false),
@@ -180,6 +196,7 @@ impl Fake {
             character_count: text.chars().count() as i64,
             total_size_bytes: text.len() as i64,
             source_app_name: Some(app.into()),
+            source_app_bundle_id: Some(format!("sample.{app}")),
             formats: Some(vec![
                 match kind {
                     "image" => "PNG",

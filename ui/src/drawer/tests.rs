@@ -360,3 +360,13 @@ fn the_selection_stays_on_its_item_when_something_new_is_copied() {
     assert_eq!(stage.rt.state.selected, 2);
     assert_eq!(stage.rt.state.selected_id(), Some(Stage::id(1)));
 }
+
+#[test]
+fn cards_know_their_app_icon_and_do_without_one() {
+    let mut fake = Fake::sample();
+    fake.items[1].source_app_bundle_id = None;
+    let stage = Stage::with(fake);
+    let state = &stage.rt.state;
+    assert!(state.pictures.app_icon(&state.items[0]).is_some());
+    assert!(state.pictures.app_icon(&state.items[1]).is_none());
+}

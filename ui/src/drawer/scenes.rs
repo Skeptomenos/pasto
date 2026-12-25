@@ -19,6 +19,13 @@ pub const ALL: &[Scene] = &[
         sample(s, Platform::Mac);
         s.trusted = false;
     }),
+    // The kind's symbol stands in for an app without an icon.
+    ("no-app-icons", |s| {
+        let mut fake = Fake::sample();
+        fake.items.iter_mut().for_each(|item| item.source_app_bundle_id = None);
+        connect(s, fake, Platform::Linux);
+        s.preview(true, &mut Tx::default());
+    }),
     // Starts hidden, for scripts that open it.
     ("closed", |s| {
         sample(s, Platform::Linux);

@@ -1,17 +1,16 @@
 //! Thumbnails from the daemon and icons of source apps, decoded off the UI thread.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rune::{Image, ImageCache, Tx, Waker};
 
+use crate::app_icons::AppIcons;
 use crate::codec::from_base64;
 use crate::link::{Linked, call};
 use crate::wire::{Item, Request};
 
 /// Past this many, thumbnails that scrolled away are dropped.
 const KEEP: usize = 120;
-const ICON_SIZE: f32 = 34.0;
 
 enum Slot {
     Asked,
@@ -22,11 +21,11 @@ enum Slot {
 #[derive(Default)]
 pub struct Pictures {
     cache: Option<ImageCache>,
+    waker: Option<Waker>,
     thumbnails: HashMap<String, Slot>,
     /// The image Quick Look shows, at full size.
     large: Option<(String, Slot)>,
-    /// Filled while drawing, so only apps on screen are looked up.
-    icons: RefCell<HashMap<String, Option<Image>>>,
+    icons: AppIcons,
     /// Scenes decode before their only frame.
     #[cfg(any(test, debug_assertions))]
     pub wait: bool,
@@ -38,6 +37,7 @@ pub trait HasPictures: Linked {
 
 impl Pictures {
     pub fn start(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         self.cache.get_or_insert_with(|| ImageCache::new(waker));
     }
 
@@ -60,19 +60,31 @@ impl Pictures {
         }
     }
 
-    /// The source app's icon, when the system has one.
-    pub fn app_icon(&self, item: &Item) -> Option<Image> {
+    /// The source app's icon, once it is here and if the system has one.
+    pub fn app_icon(&self, item: &Item) -> Option<&Image> {
+        self.icons.get(item.source_app_bundle_id.as_deref()?)
+    }
+
+    fn ask_for_icon(&mut self, item: &Item) {
+        let Some(app) = item.source_app_bundle_id.as_deref() else { return };
         #[cfg(any(test, debug_assertions))]
         if self.wait {
-            return None;
+            // Scenes look the same on every computer.
+            if let Some(cache) = &self.cache {
+                let image = cache.load(crate::fake::app_icon(app).into_bytes());
+                image.wait().ok();
+                self.icons.place(app, image);
+            }
+            return;
         }
-        let name = item.source_app_name.as_deref().unwrap_or_default();
-        let id = item.source_app_bundle_id.as_deref().unwrap_or(name);
-        let cache = self.cache.as_ref().filter(|_| !id.is_empty())?;
-        let mut icons = self.icons.borrow_mut();
-        let image =
-            icons.entry(id.to_owned()).or_insert_with(|| look_up(cache, id, name)).as_ref()?;
-        (image.is_ready() && image.error().is_none()).then(|| image.clone())
+        if let Some(waker) = &self.waker {
+            self.icons.ask(app, waker);
+        }
+    }
+
+    /// Whether something new can be drawn.
+    pub fn poll(&mut self) -> bool {
+        self.cache.as_ref().is_some_and(|cache| self.icons.poll(cache))
     }
 
     /// Asks again for pictures that weren't there: link previews arrive after their item.
@@ -92,45 +104,19 @@ impl Pictures {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn look_up(cache: &ImageCache, id: &str, name: &str) -> Option<Image> {
-    // Window classes don't always match the icon's name: "org.mozilla.firefox", "Alacritty".
-    let lower = id.to_lowercase();
-    let last = lower.rsplit('.').next().unwrap_or(&lower);
-    let dashed = name.to_lowercase().replace(' ', "-");
-    Some(cache.themed_icon(&[id, &lower, last, &dashed], None, ICON_SIZE, 2.0))
-}
-
-/// Rune needs a path, and the daemon sends a bundle ID and name, so this looks for the name where
-/// apps are installed.
-#[cfg(not(target_os = "linux"))]
-fn look_up(cache: &ImageCache, _id: &str, name: &str) -> Option<Image> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user = format!("{home}/Applications");
-    let folders = [
-        "/Applications",
-        "/System/Applications",
-        "/System/Applications/Utilities",
-        "/System/Library/CoreServices",
-        &user,
-    ];
-    let path = folders
-        .iter()
-        .map(|folder| std::path::Path::new(folder).join(format!("{name}.app")))
-        .find(|path| path.exists())?;
-    Some(cache.app_icon(path, ICON_SIZE))
-}
-
 /// Whether the daemon can make a picture for this item.
 fn has_picture(item: &Item) -> bool {
     matches!(item.kind.as_str(), "image" | "link" | "file")
 }
 
-/// Asks for the thumbnails of `items` that aren't here yet.
+/// Asks for the thumbnails and app icons of `items` that aren't here yet.
 pub fn load<S: HasPictures>(state: &mut S, items: &[Item], tx: &mut Tx) {
     let pictures = state.pictures();
     if pictures.thumbnails.len() > KEEP {
         pictures.thumbnails.retain(|id, _| items.iter().any(|item| item.id == *id));
+    }
+    for item in items {
+        pictures.ask_for_icon(item);
     }
     for item in items.iter().filter(|item| has_picture(item)) {
         if state.pictures().thumbnails.contains_key(&item.id) {
