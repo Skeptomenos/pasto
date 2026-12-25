@@ -1,0 +1,144 @@
+/// Text helpers that follow Swift's rules where the wire format depends on them: lengths count
+/// grapheme clusters, and trimming knows Unicode spaces.
+namespace pasto.text
+
+/// Unicode white space that can sit inside a line.
+pub fn is_space(c: u32) -> bool {
+    c == 0x20 || c == 0x09 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+/// Characters that end a line.
+pub fn is_newline(c: u32) -> bool {
+    (c >= 0x0A && c <= 0x0D) || c == 0x85 || c == 0x2028 || c == 0x2029
+}
+
+priv fn trim_where(s: str, newlines: bool) -> str {
+    let start: u64 = s.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        if !(is_space(d.c) || (newlines && is_newline(d.c))) {
+            if start > at { start = at }
+            end = next
+        }
+        at = next
+    }
+    if end == 0 { "" } else { s[start..end].clone() }
+}
+
+/// `s` without leading or trailing white space and line breaks.
+pub fn trim(s: str) -> str { trim_where(s, true) }
+
+/// `s` without leading or trailing white space, keeping line breaks.
+pub fn trim_spaces(s: str) -> str { trim_where(s, false) }
+
+/// The trimmed text, or `None` when nothing is left.
+pub fn non_blank(s: Option<str>) -> Option<str> {
+    if s is .Some(text) {
+        let t = trim(text)
+        if !t.is_empty() { return .Some(t) }
+    }
+    .None
+}
+
+/// How many characters a reader sees.
+pub fn count(s: str) -> u64 { std.text.grapheme_count(s) }
+
+/// The first `n` characters.
+pub fn prefix(s: str, n: u64) -> str {
+    let at: u64 = 0
+    let left = n
+    while left > 0 && at < s.len() {
+        at = std.text.next_grapheme(s, at)
+        left -= 1
+    }
+    s[0..at].clone()
+}
+
+/// `s`, or its start and `...` when it's longer than `max` characters. `max` is at least 3.
+pub fn truncated(s: str, max: u64) -> str {
+    let head = prefix(s, max)
+    if head.len() == s.len() { return head }
+    "${prefix(s, max - 3)}..."
+}
+
+pub const PREVIEW_CHARS: u64 = 96
+
+/// One line of at most `PREVIEW_CHARS` characters, with line breaks shown as ` ↵ `.
+pub fn single_line_preview(s: str) -> str {
+    let head = prefix(s, PREVIEW_CHARS + 1)
+    truncated(head.replace("\r\n", " ↵ ").replace("\n", " ↵ "), PREVIEW_CHARS)
+}
+
+/// The pieces between line-ending characters. `\r\n` gives an empty piece, as in Swift.
+pub fn split_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        if is_newline(d.c) {
+            out.push(s[start..at].clone())
+            start = next
+        }
+        at = next
+    }
+    out.push(s[start..].clone())
+    out
+}
+
+/// Text to match searches against: lower case, with accents removed.
+pub fn fold(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    for c in s.chars() {
+        if c < 0x80 {
+            out.push_scalar(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        } else if !is_combining(c) {
+            push_folded(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn is_combining(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF)
+}
+
+/// Base letters for U+00C0 to U+017F, where `.` means the letter has no accent to remove.
+const LATIN_BASES: str = "aaaaaa.ceeeeiiii.nooooo..uuuuy..aaaaaa.ceeeeiiii.nooooo..uuuuy.yaaaaaaccccccccdd..eeeeeeeeeegggggggghh..iiiiiiiii...jjkk.llllll....nnnnnn...oooooo..rrrrrrsssssssstttt..uuuuuuuuuuuuwwyyyzzzzzz."
+
+priv fn push_folded(mut out: str, c: u32) {
+    if c >= 0xC0 && c <= 0x17F {
+        let base = LATIN_BASES.byte((c - 0xC0).to_u64())
+        if base != '.' {
+            out.push_byte(base)
+            return
+        }
+    }
+    let f = std.text.fold_char(std.text.Char(c))
+    let base = vietnamese_base(f)
+    if base != 0 { out.push_byte(base) } else { out.push_scalar(f) }
+}
+
+/// Base letters of U+1E00 to U+1EF9, already in lower case, for the ranges people type.
+priv fn vietnamese_base(c: u32) -> u8 {
+    if c < 0x1EA0 || c > 0x1EF9 { return 0 }
+    if c <= 0x1EB7 { return 'a' }
+    if c <= 0x1EC7 { return 'e' }
+    if c <= 0x1ECB { return 'i' }
+    if c <= 0x1EE3 { return 'o' }
+    if c <= 0x1EF1 { return 'u' }
+    'y'
+}
+
+/// Lower-case SHA-256 in hex.
+pub fn sha256_hex(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+pub fn base64(data: [u8]) -> str {
+    let out: Vec<u8> = Vec.filled<u8>(std.enc.base64_encoded_len(data.len(), .Standard), 0)
+    let _ = std.enc.base64_encode_into(data, .Standard, mut out.view_of_mut())
+    std.text.from_utf8_lossy(out)
+}
