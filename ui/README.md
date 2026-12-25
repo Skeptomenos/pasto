@@ -34,6 +34,9 @@ If `pasto` is in the same folder as `pasto-ui`, `pasto-ui` starts the daemon its
 | `⌘P`, `⌫` | `Ctrl+P`, `Backspace` | Pin, or unpin (deletes in Clipboard) |
 | `⌘,`, `Esc` | `Ctrl+,`, `Esc` | Settings; close the preview, search or drawer |
 
+Everything but the arrows, `Tab`, `↩`, `⌫`, `Esc` and `⌘,` can be changed in Settings → Shortcuts:
+click the keys and press new ones.
+
 ## Working on it
 
 ```sh

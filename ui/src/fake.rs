@@ -85,6 +85,7 @@ pub fn default_settings() -> Settings {
         ignore_remote_clipboard: Some(true),
         ignore_password_managers: Some(true),
         link_previews_enabled: Some(true),
+        shortcuts: Some(vec![]),
     }
 }
 

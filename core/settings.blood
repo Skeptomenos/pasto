@@ -47,6 +47,7 @@ pub fn defaults() -> pasto.protocol.Settings {
         ignore_remote_clipboard: .Some(true),
         ignore_password_managers: .Some(true),
         link_previews_enabled: .Some(true),
+        shortcuts: .Some([]),
     }
 }
 
@@ -84,6 +85,7 @@ pub fn merge(current: pasto.protocol.Settings, changes: pasto.protocol.Settings)
         ignore_remote_clipboard: pick(changes.ignore_remote_clipboard, current.ignore_remote_clipboard),
         ignore_password_managers: pick(changes.ignore_password_managers, current.ignore_password_managers),
         link_previews_enabled: pick(changes.link_previews_enabled, current.link_previews_enabled),
+        shortcuts: pick(changes.shortcuts, current.shortcuts),
     }
 }
 

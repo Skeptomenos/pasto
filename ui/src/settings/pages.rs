@@ -5,7 +5,8 @@ use rune_kit::{Menu as Popup, MenuItem};
 
 use super::{HISTORY_LIMITS, Menu, Preferences, Tab};
 use crate::platform::Platform;
-use crate::theme::{GREEN, ORANGE, PINBOARD_COLORS, RED, Theme, dot, hex};
+use crate::shortcuts::Action;
+use crate::theme::{BLUE, GREEN, ORANGE, PINBOARD_COLORS, RED, Theme, dot, hex, round};
 use crate::wire::{Pinboard, Request, Settings};
 use crate::{icons, model};
 
@@ -296,19 +297,54 @@ fn keys(chord: &str, theme: &Theme) -> El {
         .child(text(chord.to_owned()).font(TextStyle::new(11.5, 600.0)).color(theme.text))
 }
 
+/// The keys of `action`. A press waits for new ones, and an arrow brings changed ones back.
+pub fn recorder(s: &Preferences, action: Action, theme: &Theme) -> El {
+    let recording = s.recording == Some(action);
+    let words = if recording { "Press keys…".into() } else { s.keys.label(action, s.platform) };
+    let keys = el()
+        .key(format!("keys-{}", action.name()))
+        .role("button")
+        .label(format!("{}: {words}", action.title()))
+        .help(if recording { "Esc keeps the old keys" } else { "Click to change" }.to_owned())
+        .hit()
+        .px(9.0)
+        .py(4.0)
+        .radius(6.0)
+        .fill(if recording { BLUE.alpha(0.16) } else { theme.ink(0.08) })
+        .hover_fill(if recording { BLUE.alpha(0.16) } else { theme.ink(0.14) })
+        .border(1.0, if recording { BLUE } else { theme.ink(0.0) })
+        .child(text(words).font(TextStyle::new(12.0, 600.0)).color(if recording {
+            BLUE
+        } else {
+            theme.text
+        }))
+        .on_press(move |s: &mut Preferences, tx: &mut Tx| {
+            s.record((s.recording != Some(action)).then_some(action), tx);
+        });
+    let reset = (!recording && !s.keys.is_default(action)).then(|| {
+        round(&format!("reset-{}", action.name()), &icons::UNDO, theme.muted, 24.0)
+            .hover_fill(theme.ink(0.08))
+            .label("Use the default")
+            .help("Use the default".to_owned())
+            .on_press(move |s: &mut Preferences, tx: &mut Tx| s.set_shortcut(action, None, tx))
+    });
+    row().gap(6.0).items_center().children(reset).child(keys)
+}
+
 fn shortcuts(s: &Preferences, theme: &Theme) -> Vec<El> {
-    let line = |what: &str, chord: &str| {
+    let line = |what: &str, keys: El| {
         row()
             .gap(12.0)
             .items_center()
             .child(text(what.to_owned()).font(NAME).color(theme.text).grow(1.0))
-            .child(keys(chord, theme))
+            .child(keys)
     };
-    let chord = |keys: &str| s.platform.chord(keys);
+    let own = |action: Action| line(action.title(), recorder(s, action, theme));
+    let mac = s.platform == Platform::Mac;
     let mut everywhere = Vec::new();
-    if s.platform == Platform::Mac {
-        everywhere.push(line("Open or close the drawer", &s.platform.open_chord()));
-        everywhere.push(line("Open or close the Paste Stack", &chord("mod+shift+c")));
+    if mac {
+        everywhere.push(own(Action::OpenDrawer));
+        everywhere.push(own(Action::PasteStack));
     } else {
         everywhere.push(
             col()
@@ -338,30 +374,27 @@ fn shortcuts(s: &Preferences, theme: &Theme) -> Vec<El> {
         "Switch Pinboards on repeat",
         "Pressing the drawer's shortcut while it is open moves to the next Pinboard"
     ));
-    let both = |a: &str, b: &str| format!("{} / {}", chord(a), chord(b));
-    let drawer = [
-        ("Move between cards", both("left", "right")),
+    let global = [Action::OpenDrawer, Action::PasteStack];
+    let shown =
+        |action: &Action| !global.contains(action) || (!mac && *action == Action::PasteStack);
+    let drawer = Action::ALL.into_iter().filter(shown).map(own).collect();
+    let chord = |keys: &str| s.platform.chord(keys);
+    let fixed = [
+        ("Move between cards", format!("{} / {}", chord("left"), chord("right"))),
         ("Paste", chord("enter")),
         ("Paste as plain text", chord("shift+enter")),
-        ("Paste card 1 to 9", format!("{} – {}", chord("mod+1"), chord("mod+9"))),
-        ("Quick Look", chord("space")),
-        ("Search", format!("{} or just type", chord("mod+f"))),
-        ("Switch Pinboards", format!("{} or {}", chord("tab"), both("mod+[", "mod+]"))),
-        ("Copy without pasting", chord("mod+c")),
-        ("New text item", chord("mod+n")),
-        ("Edit text", chord("mod+e")),
-        ("Rename", chord("mod+r")),
-        ("Pin to a Pinboard", chord("mod+p")),
+        ("Next Pinboard", chord("tab")),
+        ("Search", "just type".into()),
         ("Remove or delete", chord("delete")),
-        ("Paste Stack", chord("mod+shift+c")),
         ("Settings", chord("mod+,")),
     ];
     vec![
         section("Everywhere", theme, everywhere),
+        section("In the Drawer", theme, drawer),
         section(
-            "In the Drawer",
+            "Always the Same",
             theme,
-            drawer.iter().map(|(what, chord)| line(what, chord)).collect(),
+            fixed.iter().map(|(what, chord)| line(what, keys(chord, theme))).collect(),
         ),
     ]
 }

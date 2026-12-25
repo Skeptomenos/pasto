@@ -370,3 +370,29 @@ fn cards_know_their_app_icon_and_do_without_one() {
     assert!(state.pictures.app_icon(&state.items[0]).is_some());
     assert!(state.pictures.app_icon(&state.items[1]).is_none());
 }
+
+#[test]
+fn changed_shortcuts_replace_the_old_ones() {
+    let mut fake = Fake::sample();
+    let changed = ["search=alt+k", "quickPaste=ctrl+alt+1", "quickLook=alt+y"];
+    fake.settings.shortcuts = Some(changed.map(String::from).into());
+    let mut stage = Stage::with(fake);
+    stage.command('f');
+    assert!(!stage.rt.state.searching);
+    stage.press(Key::Text(" ".into()), PLAIN);
+    assert!(!stage.rt.state.previewing);
+    stage.chord("alt+y");
+    assert!(stage.rt.state.previewing);
+    stage.chord("alt+y");
+    stage.command('2');
+    assert!(stage.sent().is_empty());
+    stage.chord("ctrl+alt+2");
+    assert_eq!(stage.sent(), [paste(1, false)]);
+    stage.rt.update(Drawer::show);
+    stage.settle();
+    stage.chord("alt+k");
+    assert!(stage.rt.state.searching);
+    // While searching, Option with a letter types.
+    stage.chord("alt+y");
+    assert!(!stage.rt.state.previewing);
+}

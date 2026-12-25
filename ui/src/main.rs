@@ -18,6 +18,7 @@ mod platform;
 mod real_daemon_tests;
 mod settings;
 mod shell;
+mod shortcuts;
 mod stack;
 #[cfg(test)]
 mod stage;
@@ -49,12 +50,6 @@ fn main() {
         .float_on_open()
         .window_options(WindowOptions::default().min_size((600.0, 420.0)))
         .on_focus(Preferences::focused);
-    #[cfg(target_os = "macos")]
-    if !rune::is_headless() {
-        app = app
-            .global_shortcut("cmd+shift+v", |s, _| s.shell.iter().for_each(Shell::press_open))
-            .global_shortcut("cmd+shift+c", |s, _| s.shell.iter().for_each(Shell::toggle_stack));
-    }
     let drawer = app.overlay(drawer_overlay(), Drawer::new(Link::Cut));
     let stack = app.overlay(stack_overlay(), StackPanel::new(Link::Cut));
     let shell = Shell { drawer, stack, settings: app.handle() };
@@ -81,6 +76,8 @@ fn connect(shell: &Shell) {
         })*};
     }
     join!(drawer, stack, settings);
+    // The default shortcuts work even if the daemon never answers.
+    shell.settings.update(Preferences::listen);
     // Presses on other monitors close the drawer too; on its own it sees them itself.
     let own = OutsideArea { holes: vec![[0.0, 0.0, 1e5, 1e5]], ..OutsideArea::default() };
     shell.drawer.set_outside(Some(own));

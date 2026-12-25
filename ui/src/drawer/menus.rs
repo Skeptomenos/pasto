@@ -6,6 +6,7 @@ use rune_kit::{Menu as Popup, MenuEntry, MenuItem, Placement};
 use super::{Dialog, Drawer, Menu, Submenu};
 use crate::icons;
 use crate::model::{Kind, When, source_apps};
+use crate::shortcuts::Action;
 use crate::theme::{BLUE, PINBOARD_COLORS, Theme, dot, hex, round};
 use crate::wire::{Item, Request, Settings};
 
@@ -75,6 +76,7 @@ fn card_menu(s: &Drawer, item: &Item) -> Popup {
         move |s: &mut Drawer, tx: &mut Tx| act(s, &id, tx)
     };
     let chord = |keys: &str| s.platform.chord(keys);
+    let label = |action| s.keys.label(action, s.platform);
     let mut menu = Popup::new("card-menu").min_width(210.0).item(
         entry(&icons::CLIPBOARD, "Paste", |s, tx| s.paste_at(s.selected, false, tx))
             .shortcut(chord("enter")),
@@ -88,22 +90,23 @@ fn card_menu(s: &Drawer, item: &Item) -> Popup {
     menu = menu
         .item(
             entry(&icons::COPY, "Copy", with(|s, id, tx| s.copy(id, false, tx)))
-                .shortcut(chord("mod+c")),
+                .shortcut(label(Action::Copy)),
         )
         .separator();
     if item.is_text() {
         let edit = with(|s, id, _| s.ask(Dialog::Edit(id.into())));
-        menu = menu.item(entry(&icons::PENCIL, "Edit…", edit).shortcut(chord("mod+e")));
+        menu = menu.item(entry(&icons::PENCIL, "Edit…", edit).shortcut(label(Action::Edit)));
     }
     let rename = with(|s, id, _| s.ask(Dialog::Rename(id.into())));
     menu = menu
-        .item(entry(&icons::CURSOR, "Rename…", rename).shortcut(chord("mod+r")))
+        .item(entry(&icons::CURSOR, "Rename…", rename).shortcut(label(Action::Rename)))
         .item(entry(&icons::STACK, "Add to Paste Stack", with(Drawer::add_to_stack)))
         .separator()
         .item(more_in(s, &icons::PIN, "Pin", Submenu::Pin, pin_entries(s, &id())))
         .separator()
         .item(
-            entry(&icons::EYE, "Quick Look", |s, tx| s.preview(true, tx)).shortcut(chord("space")),
+            entry(&icons::EYE, "Quick Look", |s, tx| s.preview(true, tx))
+                .shortcut(label(Action::QuickLook)),
         );
     if let Some(url) = item.url() {
         menu = menu.item(open_link(url));
@@ -236,11 +239,11 @@ pub fn more(s: &Drawer, theme: &Theme, layer: &mut Vec<El>) -> El {
         .on_close(close)
         .item(
             entry(&icons::COMPOSE, "New Text Item…", |s, _| s.ask(Dialog::New))
-                .shortcut(s.platform.chord("mod+n")),
+                .shortcut(s.keys.label(Action::New, s.platform)),
         )
         .item(
             entry(&icons::STACK, "Paste Stack", Drawer::toggle_stack)
-                .shortcut(s.platform.chord("mod+shift+c")),
+                .shortcut(s.keys.label(Action::PasteStack, s.platform)),
         )
         .separator()
         .item(toggle("Plain Text Mode", &icons::TEXT, on(settings.plain_text_mode), |on| {

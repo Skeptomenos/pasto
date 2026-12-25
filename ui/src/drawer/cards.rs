@@ -60,7 +60,7 @@ struct Card<'a> {
 }
 
 fn card(s: &Drawer, item: &Item, at: usize, theme: &Theme) -> El {
-    let chord = (at < 9).then(|| s.platform.chord(&format!("mod+{}", at + 1)));
+    let chord = (at < 9).then(|| s.keys.card_label(at + 1, s.platform));
     let card = Card { s, item, theme, kind: Kind::of(item), compact: s.compact(), chord };
     let selected = at == s.selected;
     let (id, id_menu) = (item.id.clone(), item.id.clone());

@@ -127,6 +127,7 @@ wire! {
         ignore_remote_clipboard: Option<bool> = "ignoreRemoteClipboard",
         ignore_password_managers: Option<bool> = "ignorePasswordManagers",
         link_previews_enabled: Option<bool> = "linkPreviewsEnabled",
+        shortcuts: Option<Vec<String>> = "shortcuts",
     }
 
     struct WireColor {

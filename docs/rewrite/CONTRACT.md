@@ -49,7 +49,9 @@ clear error when no UI is subscribed.
 
 Items also carry `sourceAppColorHex` (optional). `settings` uses the key names, defaults and
 clamps in `SettingsManager.swift` and `Constants.swift`, plus `linkPreviewsEnabled` (default `true`):
-when it's off, Pasto never opens a copied link.
+when it's off, Pasto never opens a copied link. `shortcuts` lists the changed shortcuts as
+`name=chord`, such as `search=alt+k`; the daemon only keeps them, and `ui/src/shortcuts.rs` has the
+names.
 
 ## Platform mapping
 

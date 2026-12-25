@@ -7,6 +7,7 @@ use rune::{el, icon, row, text};
 use super::cards::Dragged;
 use super::menus::small_round;
 use super::{Dialog, Drawer, Menu, SEARCH, menus};
+use crate::shortcuts::Action;
 use crate::theme::{BLUE, FIELD, ORANGE, Theme, dot, hex};
 use crate::wire::{Pinboard, Settings};
 use crate::{icons, model};
@@ -43,7 +44,7 @@ fn tabs(s: &Drawer, theme: &Theme) -> El {
         .scroll_x()
         .scroll_x_wheel(true)
         .children(s.boards.iter().map(|board| board_tab(s, board, theme)));
-    let find = format!("Search ({})", s.platform.chord("mod+f"));
+    let find = format!("Search ({})", s.keys.label(Action::Search, s.platform));
     row()
         .gap(6.0)
         .items_center()
@@ -272,7 +273,7 @@ fn status(s: &Drawer, theme: &Theme) -> Vec<El> {
         let color = if s.stack.is_active { Color::WHITE } else { theme.text };
         let fill = if s.stack.is_active { BLUE } else { theme.ink(0.11) };
         let pill = capsule("stack", &icons::STACK, &queued.to_string(), color).fill(fill);
-        let help = format!("Toggle Paste Stack ({})", s.platform.chord("mod+shift+c"));
+        let help = format!("Toggle Paste Stack ({})", s.keys.label(Action::PasteStack, s.platform));
         shown.push(button(pill, &help).on_press(Drawer::toggle_stack));
     }
     shown

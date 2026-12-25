@@ -23,6 +23,7 @@ use crate::model::{Filter, Kind};
 use crate::pictures::{self, HasPictures, Pictures};
 use crate::platform::Platform;
 use crate::shell::Shell;
+use crate::shortcuts::Keymap;
 use crate::wire::{Event, Item, Pinboard, Request, Settings, Stack};
 
 pub use keys::press as key;
@@ -98,6 +99,7 @@ pub struct Drawer {
     pub items: Vec<Item>,
     pub boards: Vec<Pinboard>,
     pub settings: Settings,
+    pub keys: Keymap,
     pub stack: Stack,
     /// Whether macOS lets the daemon press Cmd+V.
     pub trusted: bool,
@@ -190,6 +192,7 @@ impl Drawer {
             items: vec![],
             boards: vec![],
             settings: Settings::default(),
+            keys: Keymap::default(),
             stack: Stack::default(),
             trusted: true,
             open: false,
@@ -258,6 +261,7 @@ impl Drawer {
 
     fn took_settings(&mut self, reply: Reply, tx: &mut Tx) {
         if let Some(settings) = self.answer(reply, tx).and_then(|reply| reply.settings) {
+            self.keys = Keymap::new(&settings);
             self.settings = settings;
             if let Some(shell) = &self.shell {
                 let hidden = self.settings.show_during_screen_sharing == Some(false);

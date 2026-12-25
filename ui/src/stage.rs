@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{App, AppSpec, Cx, El, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{App, AppSpec, Cx, El, Env, Key, KeyEvent, Mods, Runtime, Shortcut};
 
 use crate::fake::Fake;
 use crate::wire::Request;
@@ -45,6 +45,20 @@ impl<S> Stage<S> {
 
     pub fn press(&mut self, key: Key, mods: Mods) {
         self.rt.key(KeyEvent { key, mods });
+        self.settle();
+    }
+
+    /// Presses a shortcut as a real keyboard does, with the key's place on it.
+    pub fn chord(&mut self, keys: &str) {
+        let chord: Shortcut = keys.parse().unwrap();
+        let name = keys.rsplit('+').next().unwrap();
+        let key = match name.chars().next() {
+            _ if name == "space" => Key::Text(" ".into()),
+            Some(c) if chord.modifiers().cmd => Key::Command(c),
+            _ => Key::Text(name.into()),
+        };
+        let event = KeyEvent { key, mods: chord.modifiers() };
+        self.rt.key_with(event, chord.physical_key(), name.chars().next());
         self.settle();
     }
 

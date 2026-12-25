@@ -23,7 +23,7 @@ impl Platform {
         let order: &[(&str, &str)] = if mac {
             &[("shift", "⇧"), ("mod", "⌘")]
         } else {
-            &[("mod", "Ctrl+"), ("super", "Super+"), ("shift", "Shift+")]
+            &[("mod", "Ctrl+"), ("shift", "Shift+")]
         };
         for (name, shown) in order {
             if has(name) {
@@ -41,12 +41,6 @@ impl Platform {
             key => label.push_str(&key.to_uppercase()),
         }
         label
-    }
-
-    /// The chord that opens the drawer. On Linux the compositor owns it, so this is the bind
-    /// the README suggests.
-    pub fn open_chord(self) -> String {
-        self.chord(if self == Self::Mac { "mod+shift+v" } else { "super+shift+v" })
     }
 
     pub fn reveal_label(self) -> &'static str {
@@ -92,7 +86,6 @@ mod tests {
         assert_eq!(Platform::Linux.chord("mod+1"), "Ctrl+1");
         assert_eq!(Platform::Mac.chord("shift+enter"), "⇧↩");
         assert_eq!(Platform::Linux.chord("space"), "Space");
-        assert_eq!(Platform::Linux.open_chord(), "Super+Shift+V");
     }
 
     #[test]

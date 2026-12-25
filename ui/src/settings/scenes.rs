@@ -19,6 +19,12 @@ pub const ALL: &[Scene] = &[
     }),
     ("shortcuts", |s| sample(s, Platform::Linux, Tab::Shortcuts)),
     ("shortcuts-mac", |s| sample(s, Platform::Mac, Tab::Shortcuts)),
+    ("shortcuts-changed", |s| {
+        sample(s, Platform::Mac, Tab::Shortcuts);
+        let shortcuts = Some(vec!["search=alt+k".into(), "quickPaste=ctrl+alt+1".into()]);
+        s.change(Settings { shortcuts, ..Settings::default() }, &mut Tx::default());
+        s.recording = Some(crate::shortcuts::Action::QuickLook);
+    }),
     ("pinboards", |s| sample(s, Platform::Linux, Tab::Pinboards)),
     ("pinboards-rename", |s| {
         sample(s, Platform::Linux, Tab::Pinboards);

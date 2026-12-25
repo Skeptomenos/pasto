@@ -10,8 +10,8 @@ mod tests;
 use std::time::Duration;
 
 use rune::{
-    Cx, El, Icon, Image, ImageCache, KeyEvent, SurfaceFit, TextEdit, TextStyle, Tx, Waker, col, el,
-    icon, row, text,
+    Cx, El, Icon, Image, ImageCache, KeyEvent, Shortcut, SurfaceFit, TextEdit, TextStyle, Tx,
+    Waker, col, el, icon, row, text,
 };
 
 use crate::client::{Failure, Signal};
@@ -19,6 +19,7 @@ use crate::icons;
 use crate::link::{Link, Linked, Reply, call};
 use crate::platform::Platform;
 use crate::shell::Shell;
+use crate::shortcuts::{Action, Keymap};
 use crate::theme::{BLUE, Theme};
 use crate::wire::{Event, Pinboard, Request, Settings, Status};
 
@@ -97,6 +98,9 @@ pub struct Preferences {
     name: TextEdit,
     ignore: TextEdit,
     confirm_clear: bool,
+    keys: Keymap,
+    /// The shortcut whose new keys are being pressed.
+    recording: Option<Action>,
     notice: Option<String>,
     notice_ends: Option<f64>,
     /// Pasto's own icon, once a window can draw it.
@@ -146,6 +150,8 @@ impl Preferences {
             name: TextEdit::default(),
             ignore: TextEdit::default(),
             confirm_clear: false,
+            keys: Keymap::default(),
+            recording: None,
             notice: None,
             notice_ends: None,
             logo: None,
@@ -203,7 +209,9 @@ impl Preferences {
         if port != self.settings.mcp_http_port || self.port.text.is_empty() {
             self.port = TextEdit::new(port.map_or(String::new(), |port| port.to_string()));
         }
+        self.keys = Keymap::new(&settings);
         self.settings = settings;
+        self.listen(tx);
         #[cfg(target_os = "macos")]
         if self.shell.is_some() {
             crate::tray::set_paused(self.settings.is_paused == Some(true));
@@ -262,10 +270,16 @@ impl Preferences {
     pub fn focused(&mut self, focused: bool, tx: &mut Tx) {
         if focused {
             self.load_status(tx);
+        } else {
+            self.record(None, tx);
         }
     }
 
     pub fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(action) = self.recording {
+            self.recorded(action, event, tx);
+            return true;
+        }
         let close = event.key == rune::Key::Escape
             || event.mods.cmd && event.key == rune::Key::Command('w');
         if close && self.setup.is_none() {
@@ -275,6 +289,65 @@ impl Preferences {
     }
 
     // What the pages do.
+
+    /// Waits for new keys for `action`, or stops waiting. Meanwhile the shortcuts that work in every
+    /// app don't, so that they can be pressed too.
+    fn record(&mut self, action: Option<Action>, tx: &mut Tx) {
+        if self.recording != action {
+            self.recording = action;
+            self.listen(tx);
+        }
+    }
+
+    fn recorded(&mut self, action: Action, event: &KeyEvent, tx: &mut Tx) {
+        if event.key == rune::Key::Escape {
+            return self.record(None, tx);
+        }
+        let pressed = tx.physical_key().and_then(|key| {
+            // Fails for keys that can't be part of a shortcut; those are ignored.
+            Shortcut::from_physical_key(key, event.mods).ok()
+        });
+        let Some(pressed) = pressed else { return };
+        let system = self.shell.as_ref().and_then(|shell| shell.settings.shortcut_owner(&pressed));
+        let checked = match system {
+            Some(owner) => Err(format!("{} belongs to {owner}", pressed.keycaps().concat())),
+            None => self.keys.check(action, pressed),
+        };
+        match checked {
+            Ok(chord) => {
+                self.record(None, tx);
+                self.set_shortcut(action, Some(chord), tx);
+            }
+            Err(reason) => self.say(reason, tx),
+        }
+    }
+
+    /// Gives `action` these keys, or its default ones.
+    fn set_shortcut(&mut self, action: Action, chord: Option<Shortcut>, tx: &mut Tx) {
+        let chord = match chord {
+            // Another action may have been given the default keys meanwhile.
+            None => match self.keys.check_default(action) {
+                Ok(()) => None,
+                Err(reason) => return self.say(reason, tx),
+            },
+            some => some,
+        };
+        let shortcuts = Some(self.keys.with(action, chord));
+        self.change(Settings { shortcuts, ..Settings::default() }, tx);
+    }
+
+    /// Has the system send Pasto its current shortcuts.
+    pub fn listen(&mut self, tx: &mut Tx) {
+        #[cfg(target_os = "macos")]
+        if let Some(shell) = &self.shell {
+            let keys = self.recording.is_none().then_some(&self.keys);
+            if let Err(reason) = crate::shortcuts::listen(shell, keys) {
+                self.say(reason, tx);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = tx;
+    }
 
     fn apply_port(&mut self, tx: &mut Tx) {
         match self.port.text.trim().parse().ok().filter(|port| PORTS.contains(port)) {

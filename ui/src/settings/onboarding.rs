@@ -5,6 +5,7 @@ use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text}
 use super::{Preferences, pages};
 use crate::icons;
 use crate::platform::Platform;
+use crate::shortcuts::Action;
 use crate::theme::{BLUE, Theme, dot, hex};
 use crate::wire::Settings;
 
@@ -171,7 +172,7 @@ fn welcome(s: &Preferences, theme: &Theme) -> El {
 }
 
 fn shortcuts(s: &Preferences, theme: &Theme) -> El {
-    let line = |what: &str, chord: String| {
+    let line = |what: &str, action: Action| {
         row()
             .w_full()
             .h(42.0)
@@ -182,11 +183,11 @@ fn shortcuts(s: &Preferences, theme: &Theme) -> El {
             .child(
                 text(what.to_owned()).font(TextStyle::new(13.0, 500.0)).color(theme.text).grow(1.0),
             )
-            .child(text(chord).font(TextStyle::new(13.0, 600.0)).color(theme.text))
+            .child(pages::recorder(s, action, theme))
     };
     let mac = s.platform == Platform::Mac;
     let detail = if mac {
-        "These work in every app."
+        "These work in every app. Click one to change it."
     } else {
         "Hyprland owns shortcuts that work in every app, so add this line to its config. Pick any \
          keys you like."
@@ -196,8 +197,8 @@ fn shortcuts(s: &Preferences, theme: &Theme) -> El {
     let mut lines = col().w_full().gap(8.0);
     if mac {
         lines = lines
-            .child(line("Open the drawer", s.platform.open_chord()))
-            .child(line("Open the Paste Stack", s.platform.chord("mod+shift+c")));
+            .child(line("Open the drawer", Action::OpenDrawer))
+            .child(line("Open the Paste Stack", Action::PasteStack));
     } else {
         lines = lines.child(
             text("bind = SUPER SHIFT, V, exec, pasto open")
@@ -222,9 +223,9 @@ fn shortcuts(s: &Preferences, theme: &Theme) -> El {
                     .color(theme.muted)
                     .mt(4.0),
             )
-            .child(line("Paste the first card", s.platform.chord("mod+1")))
-            .child(line("Quick Look", s.platform.chord("space")))
-            .child(line("Search", s.platform.chord("mod+f"))),
+            .child(line("Paste the first card", Action::QuickPaste))
+            .child(line("Quick Look", Action::QuickLook))
+            .child(line("Search", Action::Search)),
     )
 }
 

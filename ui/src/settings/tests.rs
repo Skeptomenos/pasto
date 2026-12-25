@@ -160,3 +160,38 @@ fn link_previews_can_be_turned_off() {
     let off = Settings { link_previews_enabled: Some(false), ..Settings::default() };
     assert_eq!(stage.changed(), off);
 }
+
+#[test]
+fn a_shortcut_is_changed_by_pressing_it() {
+    let mut stage = Stage::on(Tab::Shortcuts, Fake::sample());
+    let change = |keys: &[&str]| Settings {
+        shortcuts: Some(keys.iter().map(|&keys| keys.into()).collect()),
+        ..Settings::default()
+    };
+    stage.click("keys-search");
+    // One that's taken is refused, and the next can be tried right away.
+    stage.chord("mod+e");
+    assert!(stage.sent().is_empty() && stage.rt.state.notice.is_some());
+    stage.chord("alt+k");
+    assert_eq!(stage.changed(), change(&["search=alt+k"]));
+    assert_eq!(stage.rt.state.recording, None);
+
+    // Space on its own is for Quick Look only, and Esc leaves things as they were.
+    stage.click("keys-edit");
+    stage.chord("space");
+    stage.press(Key::Escape, PLAIN);
+    assert!(stage.sent().is_empty() && stage.rt.state.recording.is_none());
+
+    stage.click("reset-search");
+    assert_eq!(stage.changed(), change(&[]));
+    assert!(stage.rt.find("reset-search").is_none());
+}
+
+#[test]
+fn leaving_the_window_stops_waiting_for_keys() {
+    let mut stage = Stage::on(Tab::Shortcuts, Fake::sample());
+    stage.click("keys-quickLook");
+    assert!(stage.rt.state.recording.is_some());
+    stage.rt.update(|s, tx| s.focused(false, tx));
+    assert!(stage.rt.state.recording.is_none());
+}
