@@ -9,7 +9,10 @@ mod tests;
 
 use std::time::Duration;
 
-use rune::{Cx, El, Icon, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{
+    Cx, El, Icon, Image, ImageCache, KeyEvent, SurfaceFit, TextEdit, TextStyle, Tx, Waker, col, el,
+    icon, row, text,
+};
 
 use crate::client::{Failure, Signal};
 use crate::icons;
@@ -96,6 +99,8 @@ pub struct Preferences {
     confirm_clear: bool,
     notice: Option<String>,
     notice_ends: Option<f64>,
+    /// Pasto's own icon, once a window can draw it.
+    logo: Option<Image>,
 }
 
 impl Linked for Preferences {
@@ -143,12 +148,20 @@ impl Preferences {
             confirm_clear: false,
             notice: None,
             notice_ends: None,
+            logo: None,
         }
+    }
+
+    pub fn load_logo(&mut self, waker: Waker) {
+        let png: &[u8] = include_bytes!("../../assets/icon.png");
+        self.logo = Some(ImageCache::new(waker).load(png));
     }
 
     /// Leaves the state it had at launch for a live one.
     pub fn connect(&mut self, link: Link<Self>, shell: Shell) {
         self.link = link;
+        let window = shell.settings.clone();
+        self.load_logo(std::sync::Arc::new(move || window.update(|_, _| {})));
         self.shell = Some(shell);
     }
 
@@ -393,7 +406,7 @@ pub fn view(s: &Preferences, cx: &mut Cx<Preferences>) -> El {
         None => row()
             .w_full()
             .h_full()
-            .child(sidebar(s, &theme))
+            .child(sidebar(s, &theme, cx.titlebar_inset() > 0.0))
             .child(pages::view(s, &theme, &mut layer).grow(1.0).min_w(0.0)),
     };
     let notice = s.notice.as_ref().map(|notice| {
@@ -425,7 +438,8 @@ pub fn view(s: &Preferences, cx: &mut Cx<Preferences>) -> El {
     rune_kit::root(window, layer)
 }
 
-fn sidebar(s: &Preferences, theme: &Theme) -> El {
+/// `under_buttons` says that the window buttons lie over the top left corner, as on macOS.
+fn sidebar(s: &Preferences, theme: &Theme, under_buttons: bool) -> El {
     let tabs = Tab::ALL.iter().map(|&tab| {
         let active = s.tab == tab;
         let badge = el()
@@ -460,15 +474,30 @@ fn sidebar(s: &Preferences, theme: &Theme) -> El {
             });
         if active { item.fill(theme.ink(0.10)) } else { item.hover_fill(theme.ink(0.05)) }
     });
-    let version = concat!("Pasto ", env!("CARGO_PKG_VERSION"));
+    let name = |name: &'static str, font, color| text(name).font(font).color(color);
+    let head = row()
+        .px(6.0)
+        .pb(10.0)
+        .gap(8.0)
+        .items_center()
+        .children(s.logo.as_ref().map(|logo| picture(logo, 34.0)))
+        .child(col().child(name("Pasto", TextStyle::new(13.5, 700.0), theme.text)).child(name(
+            env!("CARGO_PKG_VERSION"),
+            TextStyle::new(11.0, 400.0),
+            theme.muted,
+        )));
     col()
         .w(185.0)
         .h_full()
         .px(10.0)
-        .py(14.0)
+        .pt(if under_buttons { 36.0 } else { 14.0 })
+        .pb(14.0)
         .gap(3.0)
         .fill(theme.sidebar)
+        .child(head)
         .children(tabs)
-        .child(el().grow(1.0))
-        .child(text(version).font(TextStyle::new(11.0, 400.0)).color(theme.faint).px(8.0))
+}
+
+fn picture(image: &Image, side: f32) -> El {
+    el().size(side, side).pixels_fit(image.pixels(), SurfaceFit::Fit)
 }

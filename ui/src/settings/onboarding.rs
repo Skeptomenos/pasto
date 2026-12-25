@@ -13,7 +13,7 @@ const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(19.0);
 
 pub fn view(s: &Preferences, page: usize, theme: &Theme) -> El {
     let content = match page {
-        0 => welcome(theme),
+        0 => welcome(s, theme),
         1 => shortcuts(s, theme),
         _ => choices(s, theme),
     };
@@ -61,19 +61,25 @@ pub fn view(s: &Preferences, page: usize, theme: &Theme) -> El {
         .child(footer)
 }
 
+fn badge(glyph: &'static Icon) -> El {
+    el().size(56.0, 56.0)
+        .radius(14.0)
+        .continuous_corners()
+        .gradient(BLUE, hex("#5856D6"))
+        .center()
+        .child(icon(glyph, 30.0).color(Color::WHITE))
+}
+
 fn heading(glyph: &'static Icon, title: &str, detail: &str, theme: &Theme) -> El {
+    headed(badge(glyph), title, detail, theme)
+}
+
+fn headed(picture: El, title: &str, detail: &str, theme: &Theme) -> El {
     col()
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(
-            el().size(56.0, 56.0)
-                .radius(14.0)
-                .continuous_corners()
-                .gradient(BLUE, hex("#5856D6"))
-                .center()
-                .child(icon(glyph, 30.0).color(Color::WHITE)),
-        )
+        .child(picture)
         .child(
             text(title.to_owned())
                 .font(TextStyle::new(20.0, 700.0).lh(26.0))
@@ -119,11 +125,12 @@ fn feature(glyph: &'static Icon, tint: Color, title: &str, detail: &str, theme: 
         )
 }
 
-fn welcome(theme: &Theme) -> El {
+fn welcome(s: &Preferences, theme: &Theme) -> El {
+    let logo = s.logo.as_ref().map(|logo| super::picture(logo, 72.0));
     col()
         .gap(22.0)
-        .child(heading(
-            &icons::CLIPBOARD,
+        .child(headed(
+            logo.unwrap_or_else(|| badge(&icons::CLIPBOARD)),
             "Welcome to Pasto",
             "Everything you copy, as cards at the bottom of your screen.",
             theme,

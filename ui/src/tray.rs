@@ -2,22 +2,29 @@
 
 use std::cell::RefCell;
 
-use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+use rune::{Tray, TrayError, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 use crate::drawer::{Dialog, Drawer};
 use crate::shell::Shell;
 use crate::wire::Settings;
 
 const ICON: &[u8] = include_bytes!("../assets/menu-bar.png");
+const PAUSED: &[u8] = include_bytes!("../assets/menu-bar-paused.png");
 
 thread_local! {
     // The status item lives on the main thread for as long as the app runs.
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
 }
 
+/// The pictures have twice the 18 points that the menu bar shows.
+fn icon(paused: bool) -> Result<TrayIcon, TrayError> {
+    let png = if paused { PAUSED } else { ICON };
+    Ok(TrayIcon::from_png(png)?.point_size(18.0, 18.0).template(true))
+}
+
 pub fn show(shell: &Shell) {
-    let icon = match TrayIcon::from_png(ICON) {
-        Ok(icon) => icon.template(true),
+    let icon = match icon(false) {
+        Ok(icon) => icon,
         Err(error) => return eprintln!("pasto-ui: menu bar icon: {error:?}"),
     };
     let shell = shell.clone();
@@ -36,11 +43,14 @@ pub fn show(shell: &Shell) {
     }
 }
 
-/// Keeps the menu's checkmark in step with the setting.
+/// Keeps the icon and the menu's checkmark in step with the setting.
 pub fn set_paused(paused: bool) {
     TRAY.with_borrow(|tray| {
         if let Some(tray) = tray {
             tray.set_menu(menu(paused));
+            if let Err(error) = icon(paused).and_then(|icon| tray.set_icon(icon)) {
+                eprintln!("pasto-ui: menu bar icon: {error:?}");
+            }
         }
     });
 }

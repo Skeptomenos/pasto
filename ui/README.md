@@ -60,7 +60,15 @@ On a Mac, build the daemon to `../core/pasto`, then run this here:
 MACOSX_DEPLOYMENT_TARGET=15.0 rune bundle
 ```
 
-`rune` is the CLI in the Rune repository. The app gets an ad-hoc signature. With a custom
-`CARGO_TARGET_DIR`, also pass `--bin-path "$CARGO_TARGET_DIR/release/pasto-ui"`. The daemon goes in
-`Contents/Resources`, the only place `rune bundle` puts extra files, so a release has to sign it
-separately before signing the app.
+`rune` is the CLI in the Rune repository. With a custom `CARGO_TARGET_DIR`, also pass
+`--bin-path "$CARGO_TARGET_DIR/release/pasto-ui"`.
+
+The app gets an ad-hoc signature, and macOS then forgets the Accessibility permission with every
+build. It keeps it for apps signed with a certificate. The daemon has to be signed first, because
+it's in `Contents/Resources`, the only place `rune bundle` puts extra files:
+
+```sh
+sign() { codesign --force --options runtime --timestamp --sign "Developer ID Application" "$@"; }
+sign --identifier com.pasto.app.daemon Pasto.app/Contents/Resources/pasto
+sign Pasto.app
+```

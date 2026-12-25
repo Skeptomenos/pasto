@@ -59,6 +59,10 @@ pub const ALL: &[Scene] = &[
 pub fn connect(s: &mut Preferences, fake: Fake, platform: Platform) {
     s.link = Link::Fake(std::rc::Rc::new(fake.into()));
     s.platform = platform;
+    s.load_logo(std::sync::Arc::new(|| {}));
+    if let Some(logo) = &s.logo {
+        logo.wait().ok();
+    }
     s.heard(Signal::Online, &mut Tx::default());
 }
 
