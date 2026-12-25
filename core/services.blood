@@ -1,0 +1,168 @@
+/// Everything the core asks of the desktop. Live layers belong to the platform code; tests provide
+/// `pasto.Desktop.Memory`, which stands in for all three services and records every call.
+/// Time, files and randomness use `std.sys.Clock`, `std.sys.Fs` and `std.sys.Random`.
+namespace pasto
+
+/// One clipboard representation: a MIME type such as `text/html`, and its bytes.
+@derive(Eq)
+pub struct Format {
+    pub mime: str,
+    pub data: Vec<u8>,
+}
+
+/// A desktop operation that didn't work, in words a user can act on.
+@derive(Eq, Show)
+pub struct DesktopError {
+    pub message: str,
+}
+
+/// Writes the system clipboard. Reading it is the capture code's job.
+pub shareable service Clipboard {
+    /// Replaces the clipboard with `formats`, richest first. Text always includes
+    /// `text/plain;charset=utf-8`, and files always include `text/uri-list`. An implementation that
+    /// can offer only one type should pick the last text format, or the first format of anything
+    /// else. It must also make capture ignore the change, so Pasto never records its own writes.
+    fn write(formats: [Format]) fails { DesktopError };
+}
+
+/// Types the paste shortcut into another window.
+pub shareable service Paste {
+    /// Whether the shortcut can be sent at all. Reported to clients as `accessibilityTrusted`.
+    fn available() -> bool;
+    /// The running app whose name or class matches `query` without regard to case: an exact match
+    /// first, then a name containing it. The answer is an opaque handle for `send`.
+    fn find_app(query: str) -> Option<str>;
+    /// Focuses `target` when there is one, waits `PASTE_DELAY_MS` for the drawer to close, then
+    /// sends the shortcut. It may return before the shortcut is sent.
+    fn send(target: Option<str>) fails { DesktopError };
+}
+
+/// Shows and hides the drawer in the connected UI.
+pub shareable service Drawer {
+    /// Asks the UI to open. `false` means no UI is connected.
+    fn open() -> bool;
+    /// Asks the UI to close. Does nothing when no UI is connected.
+    fn close();
+}
+
+pub const PASTE_DELAY_MS: u64 = 150
+
+/// What `Desktop.Memory` has been asked to do so far.
+@derive(Eq)
+pub struct DesktopLog {
+    /// The clipboard as last written.
+    pub clipboard: Vec<Format>,
+    pub clipboard_writes: u64,
+    /// The target of each paste, oldest first.
+    pub pastes: Vec<Option<str>>,
+    pub drawer_open: bool,
+    /// `clipboard`, `paste`, `open` and `close`, in the order they happened.
+    pub calls: Vec<str>,
+}
+
+/// Steers and inspects `Desktop.Memory`.
+pub shareable service DesktopControl {
+    fn log() -> DesktopLog;
+    /// The clipboard's `mime` bytes as text, or `None` when that format isn't there.
+    fn clipboard_text(mime: str) -> Option<str>;
+    fn set_paste_available(on: bool);
+    fn set_ui_connected(on: bool);
+    fn set_apps(names: Vec<str>);
+    /// Makes every later clipboard write and paste fail with `message`; `None` makes them work.
+    fn set_failure(message: Option<str>);
+}
+
+priv struct DesktopState {
+    log: DesktopLog,
+    paste_available: bool,
+    ui_connected: bool,
+    apps: Vec<str>,
+    failure: Option<str>,
+}
+
+/// An in-memory desktop. Each `provide` starts with an empty clipboard, paste available, a UI
+/// connected and no running apps.
+pub layer Desktop.Memory: Clipboard, Paste, Drawer, DesktopControl {
+    let state: Shared<Mutex<DesktopState>> = Shared.new_mutex<DesktopState>(desktop_empty())
+
+    fn write(formats: [Format]) fails { DesktopError } { desktop_write(state, formats)? }
+    fn available() -> bool { state.with_mutex { mut s => s.paste_available } }
+    fn find_app(query: str) -> Option<str> { state.with_mutex { mut s => desktop_find(s.apps, query) } }
+    fn send(target: Option<str>) fails { DesktopError } { desktop_send(state, target)? }
+    fn open() -> bool { state.with_mutex { mut s => desktop_open(mut s) } }
+    fn close() { state.with_mutex { mut s => desktop_close(mut s) } }
+    fn log() -> DesktopLog { state.with_mutex { mut s => s.log.clone() } }
+    fn clipboard_text(mime: str) -> Option<str> { state.with_mutex { mut s => format_text(s.log.clipboard, mime) } }
+    fn set_paste_available(on: bool) { state.with_mutex { mut s => { s.paste_available = on } } }
+    fn set_ui_connected(on: bool) { state.with_mutex { mut s => { s.ui_connected = on } } }
+    fn set_apps(names: Vec<str>) { state.with_mutex { mut s => { s.apps = names.clone() } } }
+    fn set_failure(message: Option<str>) { state.with_mutex { mut s => { s.failure = message.clone() } } }
+}
+
+priv fn desktop_empty() -> DesktopState {
+    DesktopState {
+        log: DesktopLog { clipboard: [], clipboard_writes: 0, pastes: [], drawer_open: false, calls: [] },
+        paste_available: true,
+        ui_connected: true,
+        apps: [],
+        failure: .None,
+    }
+}
+
+priv fn desktop_check(failure: Option<str>) fails { DesktopError } {
+    if failure is .Some(message) { fail DesktopError { message: message.clone() } }
+}
+
+priv fn desktop_write(state: Shared<Mutex<DesktopState>>, formats: [Format]) fails { DesktopError } {
+    let failure = state.with_mutex { mut s =>
+        if s.failure.is_none() {
+            s.log.clipboard = formats.to_vec()
+            s.log.clipboard_writes += 1
+            s.log.calls.push("clipboard")
+        }
+        s.failure.clone()
+    }
+    desktop_check(failure)?
+}
+
+priv fn desktop_send(state: Shared<Mutex<DesktopState>>, target: Option<str>) fails { DesktopError } {
+    let failure = state.with_mutex { mut s =>
+        if s.failure.is_none() {
+            s.log.pastes.push(target.clone())
+            s.log.calls.push("paste")
+        }
+        s.failure.clone()
+    }
+    desktop_check(failure)?
+}
+
+priv fn desktop_open(mut s: DesktopState) -> bool {
+    if !s.ui_connected { return false }
+    s.log.drawer_open = true
+    s.log.calls.push("open")
+    true
+}
+
+priv fn desktop_close(mut s: DesktopState) {
+    s.log.drawer_open = false
+    s.log.calls.push("close")
+}
+
+priv fn desktop_find(apps: Vec<str>, query: str) -> Option<str> {
+    let needle = query.lower()
+    for app in apps {
+        if app.lower() == needle { return .Some(app.clone()) }
+    }
+    for app in apps {
+        if app.lower().contains(needle) { return .Some(app.clone()) }
+    }
+    .None
+}
+
+
+priv fn format_text(formats: Vec<Format>, mime: str) -> Option<str> {
+    for f in formats {
+        if f.mime == mime { return (try std.text.from_utf8_slice(f.data)).ok() }
+    }
+    .None
+}
