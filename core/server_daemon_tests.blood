@@ -16,8 +16,12 @@ priv layer NoQueue: pasto.platform.PasteQueue {
     fn run_due() -> Option<u64> fails { pasto.DesktopError } { .None }
 }
 
-priv bundle Base = {
-    std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Stdio.Null,
+priv bundle Base = { std.sys.Clock.Live, Rest }
+
+priv bundle TimedBase = { std.sys.Clock.Test, Rest }
+
+priv bundle Rest = {
+    std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Stdio.Null,
     pasto.Images.Native, pasto.Desktop.Memory, pasto.capture.OwnWrites.Live, pasto.platform.linux.Silent,
 }
 
@@ -86,6 +90,28 @@ test "Pasto's own copies aren't captured, and helpers can fetch a picture" {
             let _ = pasto.server.Hub.take()
             assert pasto.server.Chores.internal(pasto.capture.IMPORTED, "").is_some()
             assert pasto.server.Hub.take() == ["itemsChanged", "pinboardsChanged", "settingsChanged"]
+        }
+    }
+}
+
+test "windows hear when the user allows or forbids pasting" {
+    provide { TimedBase, NoQueue, OneClip, sql.sqlite.Memory, pasto.server.Hub = pasto.server.Hub.Live } {
+        pasto.store.init()?
+        pasto.DesktopControl.set_paste_block(.Some(pasto.PasteBlock { reason: "not allowed", fix: "Allow it." }))
+        provide { pasto.daemon.Core("/bin/true", "/s", "key", "/d", "/h") } {
+            let _ = pasto.server.Chores.run_due()
+            let _ = pasto.server.Hub.take()
+            pasto.DesktopControl.set_paste_block(.None)
+            std.sys.Clock.Test.advance(std.time.seconds(2))
+            let _ = pasto.server.Chores.run_due()
+            assert pasto.server.Hub.take() == ["settingsChanged"]
+            std.sys.Clock.Test.advance(std.time.seconds(30))
+            let _ = pasto.server.Chores.run_due()
+            assert pasto.server.Hub.take().is_empty()
+            pasto.DesktopControl.set_paste_block(.Some(pasto.PasteBlock { reason: "not allowed", fix: "Allow it." }))
+            std.sys.Clock.Test.advance(std.time.seconds(30))
+            let _ = pasto.server.Chores.run_due()
+            assert pasto.server.Hub.take() == ["settingsChanged"]
         }
     }
 }

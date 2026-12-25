@@ -9,6 +9,9 @@ const MAX_HELPERS: u64 = 2
 /// More than this many lookups in waiting means a burst of copies; the oldest are given up.
 const MAX_WAITING: u64 = 64
 const HELPER_TIME: u64 = 60_000_000_000
+/// How often to see whether Pasto may paste: soon after the user is asked to allow it, else rarely.
+const LOOK_FOR_PERMISSION: u64 = 2_000_000_000
+const RECHECK_PERMISSION: u64 = 30_000_000_000
 
 /// How to start a helper.
 priv struct Setup { program: str, socket: str, token: str }
@@ -21,6 +24,9 @@ priv struct Live {
     waiting: std.VecDeque<pasto.commands.Wanted>,
     next_clean: u64,
     next_look: u64,
+    /// Whether pasting was blocked when that was last checked.
+    blocked: Option<bool>,
+    next_permission: u64,
 }
 
 /// Runs requests against the store, and everything else that touches the same state. Helpers are
@@ -56,7 +62,7 @@ pub layer Core(program: str, socket: str, token: str, store_path: str, home: str
 
 priv fn begin(store_path: str, socket: str, home: str) -> Shared<Mutex<Live>> {
     let state = pasto.commands.State.new("ipc", pasto.commands.Paths { store: store_path.clone(), socket: socket.clone(), home: home.clone() })
-    Shared.new_mutex<Live>(Live { state, helpers: [], waiting: std.VecDeque.new(), next_clean: 0, next_look: 0 })
+    Shared.new_mutex<Live>(Live { state, helpers: [], waiting: std.VecDeque.new(), next_clean: 0, next_look: 0, blocked: .None, next_permission: 0 })
 }
 
 /// Ends the helpers along with the daemon.
@@ -86,7 +92,7 @@ priv fn settle(mut l: Live) needs { pasto.server.Hub } {
 /// Does what's due and answers how long until there's more.
 priv fn do_chores(mut l: Live, setup: Setup) -> u64
     needs {
-        sql.Db, pasto.Clipboard, pasto.Images, pasto.server.Hub, pasto.platform.Capture, pasto.platform.PasteQueue, pasto.platform.Chime,
+        sql.Db, pasto.Paste, pasto.Clipboard, pasto.Images, pasto.server.Hub, pasto.platform.Capture, pasto.platform.PasteQueue, pasto.platform.Chime,
         std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio,
     }
 {
@@ -108,11 +114,22 @@ priv fn do_chores(mut l: Live, setup: Setup) -> u64
             .Err(e) => log(pasto.store.query_error(e).message),
         }
     }
+    if now >= l.next_permission { check_permission(mut l, now) }
     settle(mut l)
     run_helpers(mut l, setup)
     if !l.helpers.is_empty() { wait = std.num.min(wait, SECOND) }
     let after = std.sys.Clock.now()
-    std.num.min(wait, std.num.min(left(l.next_clean, after), left(l.next_look, after)))
+    let next = std.num.min(l.next_permission, std.num.min(l.next_clean, l.next_look))
+    std.num.min(wait, left(next, after))
+}
+
+/// Has every UI ask for the status again once the user has allowed or forbidden pasting. macOS tells
+/// nobody about that.
+priv fn check_permission(mut l: Live, now: u64) needs { pasto.Paste } {
+    let blocked = pasto.Paste.blocked().is_some()
+    if l.blocked is .Some(before) && before != blocked { l.state.note(pasto.commands.SETTINGS_CHANGED) }
+    l.blocked = .Some(blocked)
+    l.next_permission = now + if blocked { LOOK_FOR_PERMISSION } else { RECHECK_PERMISSION }
 }
 
 priv fn left(at: u64, now: u64) -> u64 { if at > now { at - now } else { 0 } }

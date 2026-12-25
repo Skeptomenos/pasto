@@ -163,7 +163,10 @@ impl Linked for Drawer {
                 self.load_items(tx);
             }
             Signal::Event(Event::Stack) => self.load_stack(tx),
-            Signal::Event(Event::Settings) => self.load_settings(tx),
+            Signal::Event(Event::Settings) => {
+                self.load_settings(tx);
+                self.load_status(tx);
+            }
             Signal::Event(Event::OpenDrawer) => self.shortcut(tx),
             Signal::Event(Event::CloseDrawer) => self.close(tx),
         }
