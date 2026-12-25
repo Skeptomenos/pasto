@@ -1,0 +1,255 @@
+/// The importer against a database shaped like the Swift app's, and what the store refuses to open.
+/// The fixtures are built here; none of them was written by the real app.
+namespace pasto.legacy_tests
+
+const OLD_SCHEMA: str = """
+    CREATE TABLE Z_METADATA(Z_VERSION INTEGER PRIMARY KEY, Z_UUID VARCHAR(255), Z_PLIST BLOB);
+    CREATE TABLE Z_PRIMARYKEY(Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER);
+    INSERT INTO Z_PRIMARYKEY VALUES(1, 'ClipboardItem', 0, 7), (2, 'ClipboardItemContent', 0, 5), (3, 'Pinboard', 0, 2);
+    CREATE TABLE ZCLIPBOARDITEM(
+        Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZIMAGEHEIGHT INTEGER, ZIMAGEWIDTH INTEGER,
+        ZISPINNED INTEGER, ZTOTALSIZEBYTES INTEGER, ZCREATEDAT TIMESTAMP, ZCONTENTHASH VARCHAR,
+        ZCONTENTTYPE VARCHAR, ZCUSTOMTITLE VARCHAR, ZDETECTEDCOLORHEX VARCHAR, ZDETECTEDURL VARCHAR,
+        ZLINKTITLE VARCHAR, ZOCRTEXT VARCHAR, ZSEARCHABLETEXT VARCHAR, ZSOURCEAPPBUNDLEID VARCHAR,
+        ZSOURCEAPPCOLORHEX VARCHAR, ZSOURCEAPPNAME VARCHAR, ZSOURCEAPPPATH VARCHAR, ZTEXTCONTENT VARCHAR,
+        ZFILEURLSDATA BLOB, ZID BLOB, ZIMAGEDATA BLOB, ZLINKPREVIEWDATA BLOB, ZRTFDATA BLOB,
+        ZTHUMBNAILDATA BLOB, ZLASTUSEDAT TIMESTAMP
+    );
+    CREATE TABLE ZCLIPBOARDITEMCONTENT(Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZORDER INTEGER, ZITEM INTEGER, ZTYPE VARCHAR, ZVALUE BLOB);
+    CREATE INDEX ZCLIPBOARDITEMCONTENT_ZITEM_INDEX ON ZCLIPBOARDITEMCONTENT(ZITEM);
+    CREATE TABLE ZPINBOARD(Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZSORTORDER INTEGER, ZCREATEDAT TIMESTAMP, ZCOLORHEX VARCHAR, ZNAME VARCHAR, ZID BLOB);
+    CREATE TABLE Z_1PINBOARDS(Z_1ITEMS INTEGER, Z_3PINBOARDS INTEGER, PRIMARY KEY(Z_1ITEMS, Z_3PINBOARDS));
+    """
+
+const BLOB_NAME: str = "0A1B2C3D-0000-4000-8000-00000000BEEF"
+
+priv fn uuid(n: u8) -> Vec<u8> {
+    let out = Vec.filled<u8>(16, 0)
+    out[0] = 0xAB
+    out[15] = n
+    out
+}
+
+priv fn id(n: u8) -> str { "ab000000-0000-0000-0000-0000000000${std.enc.hex_str([n])}" }
+
+/// `mark`, then `rest`, as Core Data stores a value that may be outside.
+priv fn stored(mark: u8, rest: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [mark]
+    for b in rest { out.push(b) }
+    out
+}
+
+priv fn png() -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.filled<u8>(40 * 30 * 4, 255)
+    image.png_encode(image.Image { w: 40, h: 30, pixels })?
+}
+
+priv fn old_item(pk: i64, kind: str, text: Option<str>, seconds: f64) needs { sql.Db } fails { sql.Error } {
+    let hash = "old-hash-$pk"
+    let _ = sql"INSERT INTO ZCLIPBOARDITEM(Z_PK, Z_ENT, Z_OPT, ZID, ZCONTENTTYPE, ZCONTENTHASH, ZTEXTCONTENT, ZCREATEDAT, ZLASTUSEDAT, ZISPINNED, ZTOTALSIZEBYTES, ZIMAGEWIDTH, ZIMAGEHEIGHT) VALUES($pk, 1, 1, ${uuid(pk.to_u8())}, $kind, $hash, $text, $seconds, $seconds, 0, 0, 0, 0)".exec()?
+}
+
+priv fn old_content(item: i64, order: i64, uti: str, value: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO ZCLIPBOARDITEMCONTENT(Z_ENT, Z_OPT, ZITEM, ZORDER, ZTYPE, ZVALUE) VALUES(2, 1, $item, $order, $uti, $value)".exec()?
+}
+
+/// Seven items covering each content type and each way a blob can be stored, on two Pinboards.
+priv fn fill_old() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, image.Error } {
+    sql.exec_script(OLD_SCHEMA)?
+    std.sys.Fs.make_dir_all("/old/.Pasto_SUPPORT/_EXTERNAL_DATA")?
+    std.sys.Fs.write("/old/.Pasto_SUPPORT/_EXTERNAL_DATA/$BLOB_NAME", png()?)?
+    let name = std.bytes.of_str(BLOB_NAME)
+
+    old_item(1, "text", .Some("https://example.com"), 700000000.25)?
+    let _ = sql"UPDATE ZCLIPBOARDITEM SET ZLINKTITLE = 'Example', ZCUSTOMTITLE = 'My link', ZISPINNED = 1, ZSOURCEAPPNAME = 'Safari', ZSOURCEAPPBUNDLEID = 'com.apple.Safari', ZLINKPREVIEWDATA = ${stored(1, png()?)} WHERE Z_PK = 1".exec()?
+
+    old_item(2, "rtf", .Some("Rich"), 700000001.0)?
+    let _ = sql"UPDATE ZCLIPBOARDITEM SET ZRTFDATA = ${std.bytes.of_str("{\\rtf1 Rich}")}, ZLASTUSEDAT = 700000100.0 WHERE Z_PK = 2".exec()?
+    old_content(2, 0, "public.html", stored(1, b"<b>Rich</b>"))?
+
+    // One outside file with a trailing zero in its name, and one without.
+    old_item(3, "image", .None, 700000002.0)?
+    let with_zero = stored(2, name)
+    with_zero.push(0)
+    old_content(3, 1, "public.png", with_zero)?
+    old_content(3, 0, "com.adobe.illustrator.ai", stored(1, b"%PDF-ai"))?
+    let _ = sql"UPDATE ZCLIPBOARDITEM SET ZOCRTEXT = 'Total', ZISPINNED = 1, ZTHUMBNAILDATA = ${png()?} WHERE Z_PK = 3".exec()?
+    old_item(4, "image", .None, 700000003.0)?
+    let _ = sql"UPDATE ZCLIPBOARDITEM SET ZIMAGEDATA = ${stored(2, name)} WHERE Z_PK = 4".exec()?
+
+    // Its only blob is missing.
+    old_item(5, "image", .None, 700000004.0)?
+    old_content(5, 0, "public.tiff", stored(2, b"FFFFFFFF-0000-4000-8000-000000000000\x00"))?
+    // A name that would leave the folder.
+    old_item(6, "image", .None, 700000005.0)?
+    old_content(6, 0, "public.png", stored(2, b"../../Pasto.sqlite"))?
+
+    old_item(7, "file", .None, 700000006.0)?
+    let _ = sql"UPDATE ZCLIPBOARDITEM SET ZFILEURLSDATA = ${std.bytes.of_str("[\"file:\\/\\/\\/Users\\/me\\/a%20b.txt\"]")}, ZTOTALSIZEBYTES = 12, ZLASTUSEDAT = NULL WHERE Z_PK = 7".exec()?
+
+    let _ = sql"INSERT INTO ZPINBOARD VALUES(1, 3, 1, 1, 690000000.0, '#0A84FF', 'Second', ${uuid(201)}), (2, 3, 1, 0, 690000000.0, '#FF453A', 'First', ${uuid(202)})".exec()?
+    let _ = sql"INSERT INTO Z_1PINBOARDS VALUES(1, 2), (3, 1)".exec()?
+}
+
+/// Every file under the old folder with its size and bytes hashed.
+priv fn fingerprint(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, e.name)
+        if std.sys.Fs.stat(path)?.kind is .Dir {
+            for inner in fingerprint(path)? { out.push(inner.clone()) }
+        } else {
+            out.push("$path ${pasto.text.sha256_hex(std.sys.Fs.read(path)?)}")
+        }
+    }
+    out
+}
+
+const EXPECTED: pasto.legacy.ImportReport = pasto.legacy.ImportReport {
+    items: 5, contents: 3, pinboards: 2, links: 2, already_present: 0, skipped: 2, missing_files: 2,
+    raised_history_limit: .None, over_limit: 0,
+}
+
+priv fn check_imported() needs { sql.Db } fails { sql.Error, NotFound } {
+    let link = pasto.store.find(id(1))?.get()?
+    assert link.kind == "link" && link.is_pinned && pasto.store.labels(.None)?.pinboards_of(link) == ["First"]
+    assert link.custom_title == .Some("My link") && link.link_title == .Some("Example") && link.source_app_name == .Some("Safari")
+    assert link.created_at == 1678307200250000000
+    assert pasto.store.preview(link.seq)?.is_some()
+
+    let rich = pasto.store.find(id(2))?.get()?
+    assert pasto.store.labels(.None)?.formats_of(rich) == ["text/html", "text/rtf", "text/plain;charset=utf-8"]
+    // It was used after everything else, so it comes first.
+    assert pasto.store.keys("Recently Used")?[0].id == id(2) && pasto.store.keys("Date Added")?[0].id == id(7)
+
+    let shot = pasto.store.find(id(3))?.get()?
+    assert pasto.store.labels(.None)?.formats_of(shot) == ["com.adobe.illustrator.ai", "image/png"] && shot.ocr_text == .Some("Total")
+    assert shot.image_width == .Some(40) && shot.image_height == .Some(30) && pasto.store.labels(.None)?.pinboards_of(shot) == ["Second"]
+    assert pasto.store.labels(.None)?.formats_of(pasto.store.find(id(4))?.get()?) == ["image/png"]
+    assert pasto.store.find(id(5))?.is_none() && pasto.store.find(id(6))?.is_none()
+    assert pasto.store.find(id(7))?.get()?.paths() == ["/Users/me/a b.txt"]
+    assert [ b.name.clone() for b in pasto.store.pinboards()? ] == ["First", "Second"]
+}
+
+test "a Swift history is copied whole, twice changes nothing, and its folder isn't touched" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native } {
+        provide { sql.sqlite.Open("/old/Pasto.sqlite", .{}) } {
+            fill_old()?
+            // The old database is still open here, so its newest changes are only in the log.
+            assert std.sys.Fs.stat("/old/Pasto.sqlite-wal")?.len > 0
+            let before = fingerprint("/old")?
+            std.sys.Fs.create_dir("/scratch")?
+            provide { sql.sqlite.Memory } {
+                pasto.store.init()?
+                assert pasto.legacy.import("/old/Pasto.sqlite", "/scratch")? == EXPECTED
+                check_imported()?
+
+                // Changes made here since then survive a second import.
+                let link = pasto.store.find(id(1))?.get()?
+                pasto.store.rename(link.seq, .Some("Renamed"))?
+                let _ = pasto.store.delete([pasto.store.Key { seq: pasto.store.find(id(2))?.get()?.seq, id: id(2) }])?
+                pasto.store.delete_pinboard(pasto.store.pinboards()?[1].seq)?
+                let again = pasto.legacy.import("/old/Pasto.sqlite", "/scratch")?
+                assert again.items == 0 && again.contents == 0 && again.pinboards == 0 && again.links == 0
+                assert again.already_present == 5 && again.skipped == 2
+                assert pasto.store.find(id(1))?.get()?.custom_title == .Some("Renamed") && pasto.store.find(id(2))?.is_none()
+                assert pasto.store.pinboards()?.len() == 1
+            }
+            assert fingerprint("/old")? == before
+            assert std.sys.Fs.list("/scratch")?.is_empty()
+        }
+    }
+}
+
+test "a Swift history that was closed cleanly has no log and still imports" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native } {
+        provide { sql.sqlite.Open("/old/Pasto.sqlite", .{}) } {
+            fill_old()?
+            let _ = sql"PRAGMA wal_checkpoint(TRUNCATE)".exec()?
+        }
+        for suffix in ["-wal", "-shm"] {
+            if std.sys.Fs.exists("/old/Pasto.sqlite$suffix")? { std.sys.Fs.remove("/old/Pasto.sqlite$suffix")? }
+        }
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            assert pasto.legacy.import("/old/Pasto.sqlite", "/")? == EXPECTED
+            check_imported()?
+            assert !std.sys.Fs.exists("/old/Pasto.sqlite-shm")? && !std.sys.Fs.exists("/old/Pasto.sqlite-wal")?
+        }
+    }
+}
+
+test "an import merges with clips already here and raises the limit rather than prune" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native } {
+        provide { sql.sqlite.Open("/old/Pasto.sqlite", .{}) } {
+            sql.exec_script(OLD_SCHEMA)?
+            for i in 1i64..61i64 { old_item(i, "text", .Some("Old $i"), 700000000.0 + i.to_f64())? }
+            let _ = sql"UPDATE ZCLIPBOARDITEM SET ZCONTENTHASH = ${pasto.store.hash_text("Old 60")}, ZCUSTOMTITLE = 'Kept' WHERE Z_PK = 60".exec()?
+        }
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            pasto.store.save_settings(pasto.protocol.Settings { history_limit: .Some(50), ..pasto.settings.defaults() })?
+            let here = pasto.store.add(pasto.store.NewItem { content_type: "text", hash: pasto.store.hash_text("Old 60"), text: .Some("Old 60") }, 5)?
+            let r = pasto.legacy.import("/old/Pasto.sqlite", "/")?
+            assert r.items == 59 && r.already_present == 1 && r.raised_history_limit == .Some(150) && r.over_limit == 0
+            assert pasto.store.item(here.key.seq)?.custom_title == .Some("Kept")
+            let st = pasto.commands.State.new("ipc", pasto.commands.Paths { store: "", socket: "", home: "" })
+            pasto.ingest.enforce_limit(mut st)?
+            assert pasto.store.counts()? == (60, 0)
+        }
+    }
+}
+
+test "import refuses a missing file and other databases, naming no content" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native } {
+        std.sys.Fs.write("/junk", b"not a database, but private")?
+        provide { sql.sqlite.Open("/other.sqlite", .{}) } { sql.exec_script("CREATE TABLE t(x);")? }
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            for path in ["/nothing", "/junk", "/other.sqlite"] {
+                let r = try pasto.legacy.import(path, "/")
+                assert r is .Err(e) && !e.message.contains("private")
+            }
+        }
+    }
+}
+
+test "the store refuses the Swift app's database and anything else that isn't its own, unchanged" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs } {
+        std.sys.Fs.create_dir("/old")?
+        provide { sql.sqlite.Open("/old/Pasto.sqlite", .{}) } { sql.exec_script(OLD_SCHEMA)? }
+        provide { sql.sqlite.Open("/old/other.sqlite", .{}) } { sql.exec_script("CREATE TABLE t(x);")? }
+        std.sys.Fs.write("/old/garbage.sqlite", b"this is not a database at all")?
+        let before = fingerprint("/old")?
+        for want in [("/old/Pasto.sqlite", "Swift version"), ("/old/other.sqlite", "some other program"), ("/old/garbage.sqlite", "isn't a readable Pasto database")] {
+            let r = try pasto.store.prepare_file(want.0)
+            assert r is .Err(e) && e.message.contains(want.1) && e.message.contains(want.0)
+        }
+        assert fingerprint("/old")? == before
+    }
+}
+
+test "a store survives being closed, half made or made by a newer version" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs } {
+        let path = "/data/pasto/pasto.sqlite"
+        pasto.store.prepare_file(path)?
+        // Stopped before the tables were made.
+        provide { sql.sqlite.Open(path, .{}) } {}
+        pasto.store.prepare_file(path)?
+        provide { sql.sqlite.Open(path, .{}) } {
+            pasto.store.init()?
+            let _ = pasto.store.add(pasto.store.NewItem { content_type: "text", hash: "h", text: .Some("CREATE TABLE ZCLIPBOARDITEM") }, 5)?
+            // Another process may look while the store is open.
+            pasto.store.prepare_file(path)?
+        }
+        pasto.store.prepare_file(path)?
+        provide { sql.sqlite.Open(path, .{}) } {
+            pasto.store.init()?
+            assert pasto.store.counts()? == (1, 0)
+            let _ = sql"INSERT INTO schema_migrations(version, name, checksum) VALUES(99, 'later', 'x')".exec()?
+            let refused = try { pasto.store.init()?; "" } catch { pasto.store.StoreError { message } => message, _ => ? }
+            assert refused.contains("newer version of Pasto")
+            assert pasto.store.counts()? == (1, 0)
+        }
+    }
+}

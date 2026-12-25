@@ -1,0 +1,427 @@
+/// Copies the history of the Swift version of Pasto, a Core Data store, into this one.
+///
+/// The old store is only ever opened for reading. Its tables follow Core Data's naming: a table per
+/// entity and a column per attribute, both upper case after a `Z`; a `Z_<n>...` table for the links
+/// between items and Pinboards, whose numbers depend on the model's version; dates in seconds since
+/// 2001; and blobs that may live in files beside the store.
+namespace pasto.legacy
+
+/// Seconds from 1970 to 2001, where Core Data starts counting.
+const EPOCH_2001: i64 = 978_307_200
+
+/// How many of each thing an import copied. It holds no content, titles or names.
+@derive(Eq, Show)
+pub struct ImportReport {
+    pub items: u64,
+    /// Formats copied from the old contents table. Text and its RTF belong to the items.
+    pub contents: u64,
+    pub pinboards: u64,
+    /// Items put on a Pinboard.
+    pub links: u64,
+    /// Items copied by an earlier import, or already in the history.
+    pub already_present: u64,
+    /// Items left out because nothing of them could be read.
+    pub skipped: u64,
+    /// Blobs left out because the file holding them is missing or unreadable.
+    pub missing_files: u64,
+    /// The new history limit, when it had to grow so the copied items aren't pruned.
+    pub raised_history_limit: Option<i64>,
+    /// Unpinned items beyond the largest limit there is. The next new clip prunes the oldest.
+    pub over_limit: i64,
+}
+
+/// The old store can't be read, perhaps only because another program is writing to it.
+@derive(Copy, Eq, Show)
+pub struct Unreadable {
+    pub busy: bool,
+}
+
+const LARGEST_FILE: u64 = 900_000_000
+
+/// Copies every item, format, Pinboard, pin, title and date from the store at `path`. Running it
+/// again copies only what's new: items and Pinboards copied before are left alone, even when they
+/// have since been changed or deleted here. An import that stopped halfway carries on.
+///
+/// Nothing is written beside the old store. Its database is copied to a private folder made in
+/// `scratch` and deleted afterwards, together with the log of changes SQLite hasn't merged yet.
+/// `scratch` needs room for the database but not for the files outside it.
+pub fn import(path: str, scratch: str) -> ImportReport needs { sql.Db, std.sys.Fs, std.sys.Random, pasto.Images } fails { pasto.store.StoreError } {
+    if (try std.sys.Fs.exists(path)) != .Ok(true) { fail pasto.store.StoreError { message: "There's no Pasto history at $path" } }
+    try {
+        let dir = std.path.join(scratch, "pasto-import-${pasto.store.new_id()?}")
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        defer remove_quietly(dir)
+        let copy = snapshot(path, dir)?
+        import_from(copy, blob_dir(path))?
+    } catch {
+        Unreadable { busy } => fail pasto.store.StoreError {
+            message: if busy { "The old history at $path is being changed; quit the old Pasto app and try again" } else { "Can't read the old history at $path. It wasn't changed." },
+        },
+        std.sys.IoError { kind, .. } => fail pasto.store.StoreError { message: "Can't copy the old history to $scratch: ${kind.message()}" },
+        pasto.store.StoreError { message } => fail pasto.store.StoreError { message },
+        e => fail pasto.store.query_error(e),
+    }
+}
+
+priv fn remove_quietly(dir: str) needs { std.sys.Fs } {
+    if (try std.sys.Fs.remove_tree(dir)) is .Err(_) { return }
+}
+
+/// Copies the database and its logs into `dir`, and answers the copy's path. The shared-memory file
+/// is left behind, because SQLite rebuilds it.
+priv fn snapshot(path: str, dir: str) -> str needs { std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let copy = std.path.join(dir, "old.sqlite")
+    let before = fingerprint(path)?
+    for suffix in ["", "-wal", "-journal"] {
+        if !std.sys.Fs.exists("$path$suffix")? { continue }
+        let _ = std.sys.Fs.copy_file("$path$suffix", "$copy$suffix")?
+    }
+    // A database that changed while it was copied may not fit together with its log.
+    if fingerprint(path)? != before { fail Unreadable { busy: true } }
+    copy
+}
+
+priv fn fingerprint(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    for suffix in ["", "-wal", "-journal"] {
+        if std.sys.Fs.exists("$path$suffix")? {
+            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$path$suffix"))?
+            out.push("$suffix ${st.len} ${st.modified.ns} ")
+        }
+    }
+    out
+}
+
+priv fn read(mut db: bsqlite.Database, query: str) -> bsqlite.RowSet needs { std.sys.Fs } fails { Unreadable } {
+    db.query(query) catch { e => fail Unreadable { busy: e == bsqlite.Error.Busy } }
+}
+
+priv fn import_from(copy: str, blobs: str) -> ImportReport needs { sql.Db, std.sys.Fs, pasto.Images } fails { Unreadable, sql.Error, pasto.store.StoreError } {
+    let db = bsqlite.Database.open(copy) catch { e => fail Unreadable { busy: e == bsqlite.Error.Busy } }
+    defer bsqlite.Database.close(move db)
+    let tables = table_names(mut db)?
+    for needed in ["ZCLIPBOARDITEM", "Z_PRIMARYKEY"] {
+        if !tables.contains(needed) { fail pasto.store.StoreError { message: "That file isn't a history from the Swift version of Pasto" } }
+    }
+    let report = ImportReport { items: 0, contents: 0, pinboards: 0, links: 0, already_present: 0, skipped: 0, missing_files: 0, raised_history_limit: .None, over_limit: 0 }
+    let boards = import_pinboards(mut db, tables, mut report)?
+    let links = read_links(mut db, tables)?
+    let source = Source { blobs: blobs.clone(), item_columns: column_names(mut db, "ZCLIPBOARDITEM")?, has_contents: tables.contains("ZCLIPBOARDITEMCONTENT") }
+    let ids = read(mut db, "SELECT Z_PK FROM ZCLIPBOARDITEM ORDER BY ZCREATEDAT, Z_PK")?
+    // One item at a time, because together the files outside the database can exceed memory.
+    for i in 0..ids.len() {
+        import_item(mut db, source, int_at(ids, i, 0), boards, links, mut report)?
+    }
+    make_room(mut report)?
+    report
+}
+
+priv struct Source {
+    blobs: str,
+    item_columns: Vec<str>,
+    has_contents: bool,
+}
+
+/// A row number in the old store, and the matching one here.
+@derive(Copy)
+priv struct Mapped {
+    old: i64,
+    new: i64,
+}
+
+@derive(Copy)
+priv struct Link {
+    item: i64,
+    pinboard: i64,
+}
+
+// Reading cells
+
+priv fn table_names(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { Unreadable } {
+    let rows = read(mut db, "SELECT name FROM sqlite_master WHERE type = 'table'")?
+    [ text_at(rows, i, 0) ?? "" for i in 0..rows.len() ]
+}
+
+/// A table's columns. Older versions of the app had fewer.
+priv fn column_names(mut db: bsqlite.Database, table: str) -> Vec<str> needs { std.sys.Fs } fails { Unreadable } {
+    let rows = read(mut db, "PRAGMA table_info($table)")?
+    [ text_at(rows, i, 1) ?? "" for i in 0..rows.len() ]
+}
+
+priv fn text_at(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<str> {
+    let .Some(v) = rows.cell(row, column) else { return .None }
+    if v is .Text(bytes) { .Some(std.text.from_utf8_lossy(bytes)) } else { .None }
+}
+
+priv fn int_at(rows: bsqlite.RowSet, row: u64, column: u64) -> i64 {
+    let .Some(v) = rows.cell(row, column) else { return 0 }
+    match v {
+        .Int(n) => n,
+        .Real(x) => x.to_i64(),
+        _ => 0,
+    }
+}
+
+priv fn blob_at(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<Vec<u8>> {
+    let .Some(v) = rows.cell(row, column) else { return .None }
+    if v is .Blob(bytes) && !bytes.is_empty() { .Some(bytes.clone()) } else { .None }
+}
+
+/// A Core Data date as nanoseconds since 1970.
+priv fn date_at(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<i64> {
+    let .Some(v) = rows.cell(row, column) else { return .None }
+    match v {
+        .Int(n) => date_ns(n.to_f64()),
+        .Real(x) => date_ns(x),
+        _ => .None,
+    }
+}
+
+/// `None` for dates outside the years nanoseconds can count.
+priv fn date_ns(seconds: f64) -> Option<i64> {
+    if !(seconds > -9_000_000_000.0 && seconds < 7_000_000_000.0) { return .None }
+    let whole = seconds.to_i64()
+    let part = ((seconds - whole.to_f64()) * 1_000_000_000.0).round().to_i64()
+    .Some((whole + EPOCH_2001) * 1_000_000_000 + part)
+}
+
+/// A 16-byte UUID as lower-case text.
+priv fn uuid_at(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<str> {
+    let .Some(bytes) = blob_at(rows, row, column) else { return .None }
+    if bytes.len() != 16 { return .None }
+    let hex = std.enc.hex_str(bytes)
+    .Some("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
+}
+
+// Blobs kept outside the database
+
+/// Core Data keeps large blobs of `Pasto.sqlite` in `.Pasto_SUPPORT/_EXTERNAL_DATA`.
+priv fn blob_dir(path: str) -> str {
+    let dir = std.path.parent(path) ?? ""
+    let name = std.path.file_name(path) ?? ""
+    let stem = if (try name.rfind(".")) is .Ok(dot) && dot > 0 { name[0..dot].clone() } else { name }
+    std.path.join(dir, ".${stem}_SUPPORT/_EXTERNAL_DATA")
+}
+
+/// The bytes of an attribute that may be stored outside: a 1 and then the bytes, or a 2 and then the
+/// name of the file holding them, perhaps ending in a zero. `None` when that file can't be read.
+priv fn resolve_blob(raw: Vec<u8>, dir: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if raw.is_empty() { return .None }
+    if raw[0] == 1 { return .Some(raw[1..].to_vec()) }
+    // Anything else was stored before the attribute could be external, so it has no prefix.
+    if raw[0] != 2 { return .Some(raw.clone()) }
+    let name = ""
+    for b in raw[1..] {
+        if b == 0 { break }
+        // Core Data writes a bare UUID. Anything that could leave the directory is refused.
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_') { return .None }
+        name.push_byte(b & 127)
+    }
+    if name.is_empty() { return .None }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, name), LARGEST_FILE) else { return .None }
+    .Some(data.view_of().to_vec())
+}
+
+// Pinboards and links
+
+priv fn import_pinboards(mut db: bsqlite.Database, tables: Vec<str>, mut report: ImportReport) -> Vec<Mapped> needs { sql.Db, std.sys.Fs } fails { Unreadable, sql.Error } {
+    let out: Vec<Mapped> = []
+    if !tables.contains("ZPINBOARD") { return out }
+    let rows = read(mut db, "SELECT Z_PK, ZID, ZNAME, ZCOLORHEX, ZCREATEDAT FROM ZPINBOARD ORDER BY ZSORTORDER, ZCREATEDAT, Z_PK")?
+    for i in 0..rows.len() {
+        let .Some(id) = uuid_at(rows, i, 1) else { continue }
+        let restored = pasto.store.restore_pinboard(id, text_at(rows, i, 2) ?? "Pinboard", text_at(rows, i, 3) ?? pasto.color.BLUE.clone(), date_at(rows, i, 4) ?? 0)?
+        if restored.is_new { report.pinboards += 1 }
+        if restored.seq is .Some(seq) { out.push(Mapped { old: int_at(rows, i, 0), new: seq }) }
+    }
+    out
+}
+
+/// The links table is named after one entity's number and the relationship from it, as in
+/// `Z_1PINBOARDS` with the columns `Z_1ITEMS` and `Z_3PINBOARDS`. The numbers are in `Z_PRIMARYKEY`.
+priv fn read_links(mut db: bsqlite.Database, tables: Vec<str>) -> Vec<Link> needs { std.sys.Fs } fails { Unreadable, pasto.store.StoreError } {
+    if !tables.contains("ZPINBOARD") { return [] }
+    let entities = read(mut db, "SELECT Z_NAME, Z_ENT FROM Z_PRIMARYKEY")?
+    let item: i64 = 0
+    let pinboard: i64 = 0
+    for i in 0..entities.len() {
+        match text_at(entities, i, 0) ?? "" {
+            "ClipboardItem" => { item = int_at(entities, i, 1) },
+            "Pinboard" => { pinboard = int_at(entities, i, 1) },
+            _ => {},
+        }
+    }
+    for table in ["Z_${item}PINBOARDS", "Z_${pinboard}ITEMS"] {
+        if !tables.contains(table) { continue }
+        let rows = read(mut db, "SELECT Z_${item}ITEMS, Z_${pinboard}PINBOARDS FROM $table")?
+        return [ Link { item: int_at(rows, i, 0), pinboard: int_at(rows, i, 1) } for i in 0..rows.len() ]
+    }
+    fail pasto.store.StoreError { message: "The old history doesn't say which items are on which Pinboard" }
+}
+
+// Items
+
+const ITEM_COLUMNS: [str; 22] = [
+    "ZID", "ZCREATEDAT", "ZLASTUSEDAT", "ZCONTENTTYPE", "ZCONTENTHASH", "ZTEXTCONTENT", "ZRTFDATA",
+    "ZIMAGEDATA", "ZTHUMBNAILDATA", "ZFILEURLSDATA", "ZISPINNED", "ZTOTALSIZEBYTES",
+    "ZSOURCEAPPBUNDLEID", "ZSOURCEAPPNAME", "ZSOURCEAPPPATH", "ZSOURCEAPPCOLORHEX", "ZCUSTOMTITLE",
+    "ZLINKTITLE", "ZLINKPREVIEWDATA", "ZOCRTEXT", "ZIMAGEWIDTH",
+    "ZIMAGEHEIGHT",
+]
+
+/// The place of `name` in `ITEM_COLUMNS`.
+priv fn col(name: str) -> u64 {
+    for i in 0..ITEM_COLUMNS.len() {
+        if ITEM_COLUMNS[i] == name { return i }
+    }
+    ITEM_COLUMNS.len()
+}
+
+priv fn import_item(mut db: bsqlite.Database, source: Source, pk: i64, boards: Vec<Mapped>, links: Vec<Link>, mut report: ImportReport) needs { sql.Db, std.sys.Fs, pasto.Images } fails { Unreadable, sql.Error } {
+    let head = read(mut db, "SELECT ZID FROM ZCLIPBOARDITEM WHERE Z_PK = $pk")?
+    let .Some(id) = uuid_at(head, 0, 0) else {
+        report.skipped += 1
+        return
+    }
+    if pasto.store.was_imported(id)? {
+        report.already_present += 1
+        return
+    }
+    let wanted = [ if source.item_columns.contains(c) { c.clone() } else { "NULL" } for c in ITEM_COLUMNS ]
+    let row = read(mut db, "SELECT ${std.text.join(wanted, ", ")} FROM ZCLIPBOARDITEM WHERE Z_PK = $pk")?
+    let .Some(old) = read_item(mut db, source, pk, row, mut report)? else {
+        report.skipped += 1
+        return
+    }
+    let pinboards: Vec<i64> = []
+    for l in links {
+        if l.item != pk { continue }
+        for b in boards {
+            if b.old == l.pinboard { pinboards.push(b.new) }
+        }
+    }
+    let created = date_at(row, 0, col("ZCREATEDAT")) ?? 0
+    let restored = pasto.store.restore_item(old.clip, pasto.store.Restored {
+        id,
+        created_at: created,
+        last_used_at: date_at(row, 0, col("ZLASTUSEDAT")) ?? created,
+        is_pinned: int_at(row, 0, col("ZISPINNED")) != 0,
+        custom_title: text_at(row, 0, col("ZCUSTOMTITLE")),
+        link_title: text_at(row, 0, col("ZLINKTITLE")),
+        ocr_text: text_at(row, 0, col("ZOCRTEXT")),
+        pinboards,
+    })?
+    report.links += restored.links
+    if !restored.is_new {
+        report.already_present += 1
+        return
+    }
+    report.items += 1
+    report.contents += old.contents
+}
+
+priv struct OldItem {
+    clip: pasto.store.NewItem,
+    /// How many of its formats came from the contents table.
+    contents: u64,
+}
+
+/// The item in `row`, or `None` when its content is gone.
+priv fn read_item(mut db: bsqlite.Database, source: Source, pk: i64, row: bsqlite.RowSet, mut report: ImportReport) -> Option<OldItem> needs { std.sys.Fs, pasto.Images } fails { Unreadable } {
+    let app = pasto.store.SourceApp {
+        id: text_at(row, 0, col("ZSOURCEAPPBUNDLEID")),
+        name: text_at(row, 0, col("ZSOURCEAPPNAME")),
+        path: text_at(row, 0, col("ZSOURCEAPPPATH")),
+        color_hex: text_at(row, 0, col("ZSOURCEAPPCOLORHEX")),
+    }
+    let content_type = text_at(row, 0, col("ZCONTENTTYPE")) ?? "text"
+    let hash = text_at(row, 0, col("ZCONTENTHASH")) ?? ""
+    let size = int_at(row, 0, col("ZTOTALSIZEBYTES"))
+    let formats = read_contents(mut db, source, pk, mut report)?
+    let contents = formats.len()
+
+    if content_type == "file" {
+        let paths = file_paths(blob_at(row, 0, col("ZFILEURLSDATA")) ?? [])
+        if paths.is_empty() { return .None }
+        return .Some(OldItem { contents, clip: pasto.store.NewItem { content_type, hash: pasto.store.hash_files(paths), paths, formats, size, source: .Some(app) } })
+    }
+    if content_type == "image" {
+        if formats.is_empty() && outside_blob(row, "ZIMAGEDATA", source, mut report) is .Some(data) {
+            formats.push(pasto.Format { mime: pasto.kind.sniff(data) ?? "image/png", data })
+        }
+        let .Some(main) = pasto.store.primary_image(formats) else { return .None }
+        let width = int_at(row, 0, col("ZIMAGEWIDTH"))
+        let height = int_at(row, 0, col("ZIMAGEHEIGHT"))
+        if width <= 0 || height <= 0 {
+            if pasto.Images.size(main.data) is .Some(measured) {
+                width = measured.width
+                height = measured.height
+            }
+        }
+        return .Some(OldItem { contents, clip: pasto.store.NewItem {
+            content_type,
+            hash,
+            size,
+            image_width: if width > 0 { .Some(width) } else { .None },
+            image_height: if height > 0 { .Some(height) } else { .None },
+            preview: blob_at(row, 0, col("ZTHUMBNAILDATA")),
+            formats,
+            source: .Some(app),
+        } })
+    }
+    if blob_at(row, 0, col("ZRTFDATA")) is .Some(rtf) { formats.push(pasto.Format { mime: pasto.kind.RTF.clone(), data: rtf }) }
+    let text = text_at(row, 0, col("ZTEXTCONTENT")) ?? ""
+    if text.is_empty() { return .None }
+    let preview = outside_blob(row, "ZLINKPREVIEWDATA", source, mut report)
+    .Some(OldItem { contents, clip: pasto.store.NewItem { content_type, hash, size: text.len().to_i64(), text: .Some(text), formats, preview, source: .Some(app) } })
+}
+
+/// A column of an item that may be stored outside, counting a file that can't be read.
+priv fn outside_blob(row: bsqlite.RowSet, column: str, source: Source, mut report: ImportReport) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(raw) = blob_at(row, 0, col(column)) else { return .None }
+    let data = resolve_blob(raw, source.blobs)
+    if data.is_none() { report.missing_files += 1 }
+    data
+}
+
+priv fn read_contents(mut db: bsqlite.Database, source: Source, pk: i64, mut report: ImportReport) -> Vec<pasto.Format> needs { std.sys.Fs } fails { Unreadable } {
+    let out: Vec<pasto.Format> = []
+    if !source.has_contents { return out }
+    let rows = read(mut db, "SELECT ZTYPE, ZVALUE FROM ZCLIPBOARDITEMCONTENT WHERE ZITEM = $pk ORDER BY ZORDER, Z_PK")?
+    for i in 0..rows.len() {
+        let .Some(raw) = blob_at(rows, i, 1) else { continue }
+        if resolve_blob(raw, source.blobs) is .Some(data) {
+            out.push(pasto.Format { mime: pasto.kind.canonical_format(text_at(rows, i, 0) ?? "public.data"), data })
+        } else {
+            report.missing_files += 1
+        }
+    }
+    out
+}
+
+/// The paths in a JSON array of `file://` addresses.
+priv fn file_paths(json: Vec<u8>) -> Vec<str> {
+    let urls = std.json.decode<Vec<str>>(std.text.from_utf8_lossy(json)) ?? []
+    let out: Vec<str> = []
+    for url in urls {
+        let .Ok(rest) = try std.text.strip_prefix(url, "file://") else { continue }
+        let .Ok(slash) = try rest.find("/") else { continue }
+        let path = ""
+        if (try std.url.decode_segment(rest[slash..], mut path)) is .Err(_) { continue }
+        out.push(if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path })
+    }
+    out
+}
+
+/// Raises the history limit when the next new clip would otherwise prune what was just copied.
+priv fn make_room(mut report: ImportReport) needs { sql.Db } fails { sql.Error } {
+    let (all, pinned) = pasto.store.counts()?
+    let settings = pasto.store.settings()?
+    let limit = settings.history_limit ?? 500
+    if all - pinned < limit { return }
+    let raised = std.num.min((all - pinned) / 50 * 50 + 100, pasto.settings.MAX_HISTORY)
+    report.over_limit = std.num.max(all - pinned - raised, 0)
+    if raised <= limit { return }
+    pasto.store.save_settings(pasto.protocol.Settings { history_limit: .Some(raised), ..settings })?
+    report.raised_history_limit = .Some(raised)
+}
