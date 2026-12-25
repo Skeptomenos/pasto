@@ -1,0 +1,87 @@
+namespace pasto.cli_render_tests
+
+const ITEM: str = "{\"index\":1,\"id\":\"abcdef12-0000-4000-8000-000000000000\",\"shortID\":\"abcdef12\",\"kind\":\"code\",\"contentType\":\"text\",\"createdAt\":\"1970-01-01T00:00:00Z\",\"preview\":\"let x = 1\",\"textContent\":\"let x = 1\",\"characterCount\":9,\"totalSizeBytes\":9,\"isPinned\":true,\"pinboards\":[\"Work\"],\"sourceAppName\":\"Ghostty Terminal\"}"
+const IMAGE: str = "{\"index\":2,\"id\":\"abcdef12-0000-4000-8000-000000000000\",\"shortID\":\"abcdef12\",\"kind\":\"image\",\"contentType\":\"image\",\"createdAt\":\"1970-01-01T00:00:00Z\",\"preview\":\"Image\",\"characterCount\":0,\"totalSizeBytes\":3,\"isPinned\":false,\"pinboards\":[],\"imageWidth\":4,\"imageHeight\":3,\"ocrText\":\"hello\"}"
+
+priv struct Shown { code: u8, out: str, err: str }
+
+/// Renders `response` to `command` as text, on a fixed clock at 1970.
+priv fn show_result(command: str, response: str, output: pasto.cli.Output, tty: bool) -> Shown fails { std.json.Bad, std.Malformed } {
+    let r = std.json.decode<pasto.protocol.Response>(response)?
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        let p = pasto.cli.render(pasto.cli.request(command), r, output, tty)
+        Shown { code: p.code, out: std.text.from_utf8(p.out)?, err: p.err }
+    }
+}
+
+test "a list is a table, and quiet is tab separated" {
+    let r = "{\"ok\":true,\"items\":[$ITEM]}"
+    let table = show_result("list", r, pasto.cli.Output {}, true)?
+    assert table.out == "#   ID        KIND   PINBOARDS         APP         AGE   PREVIEW\n1   abcdef12  code   Work              Ghostty...  now   let x = 1\n"
+    assert show_result("search", r, pasto.cli.Output { quiet: true }, true)?.out == "1\tabcdef12\tcode\tlet x = 1\n"
+}
+
+test "an empty list says so unless quiet" {
+    let r = "{\"ok\":true,\"items\":[]}"
+    assert show_result("list", r, pasto.cli.Output {}, true)?.out == "No matching clipboard items.\n"
+    assert show_result("list", r, pasto.cli.Output { quiet: true }, true)?.out == ""
+}
+
+test "get prints the text and adds a newline unless raw" {
+    let r = "{\"ok\":true,\"item\":$ITEM}"
+    assert show_result("get", r, pasto.cli.Output {}, true)?.out == "let x = 1\n"
+    assert show_result("get", r, pasto.cli.Output { raw: true }, true)?.out == "let x = 1"
+}
+
+test "an image is described on a terminal, and is bytes in a pipe" {
+    let r = "{\"ok\":true,\"item\":$IMAGE,\"rawImageBase64\":\"UE5H\"}"
+    assert show_result("get", r, pasto.cli.Output {}, true)?.out == "Image [abcdef12] (4×3)\nOCR:\nhello\n"
+    assert show_result("get", r, pasto.cli.Output {}, false)?.out == "PNG"
+    assert show_result("get", r, pasto.cli.Output { ocr: true }, true)?.out == "hello\n"
+}
+
+test "get writes to a file" {
+    let r = std.json.decode<pasto.protocol.Response>("{\"ok\":true,\"item\":$ITEM,\"rawDataBase64\":\"aGk=\",\"rawDataUTI\":\"text/plain\"}")?
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let p = pasto.cli.render(pasto.cli.request("get"), r, pasto.cli.Output { path: .Some("/tmp/out.txt") }, true)
+        assert p.code == 0
+        assert std.text.from_utf8(p.out)? == "Saved text/plain (2 bytes) to /tmp/out.txt\n"
+        assert std.sys.Fs.read_text("/tmp/out.txt")? == "hi"
+        let bad = pasto.cli.render(pasto.cli.request("get"), r, pasto.cli.Output { path: .Some("/none/out.txt") }, true)
+        assert bad.code == 1 && bad.err == "Error writing /none/out.txt: No such file or directory\n"
+    }
+}
+
+test "json leaves out image bytes and keeps the failure status" {
+    let good = show_result("get", "{\"ok\":true,\"item\":$IMAGE,\"rawImageBase64\":\"UE5H\"}", pasto.cli.Output { json: true }, true)?
+    assert good.code == 0 && !good.out.contains("rawImageBase64") && good.out.contains("\"ocrText\"")
+    let bad = show_result("get", "{\"ok\":false,\"error\":\"Item not found\"}", pasto.cli.Output { json: true }, true)?
+    assert bad.code == 1 && bad.out.contains("Item not found") && bad.err == ""
+}
+
+test "errors go to stderr" {
+    let r = show_result("get", "{\"ok\":false,\"error\":\"No item\"}", pasto.cli.Output {}, true)?
+    assert r.code == 1 && r.err == "Error: No item\n" && r.out == ""
+}
+
+test "other commands print their message and the item" {
+    let r = "{\"ok\":true,\"message\":\"Added\",\"item\":$ITEM}"
+    assert show_result("addText", r, pasto.cli.Output {}, true)?.out == "Added [abcdef12]\n"
+    assert show_result("addText", r, pasto.cli.Output { quiet: true }, true)?.out == "abcdef12\n"
+    assert show_result("pause", "{\"ok\":true}", pasto.cli.Output {}, true)?.out == "OK\n"
+}
+
+test "copied control characters can't reach the terminal from a table" {
+    let item = ITEM.replace("\"preview\":\"let x = 1\"", "\"preview\":\"a\\u001b[2Jb\\nc\"")
+    let out = show_result("list", "{\"ok\":true,\"items\":[$item]}", pasto.cli.Output { quiet: true }, true)?.out
+    assert out == "1\tabcdef12\tcode\ta [2Jb c\n"
+}
+
+test "ages" {
+    let at = "1970-01-01T00:00:00Z"
+    let after: Vec<(i64, str)> = [(59, "now"), (60, "1m"), (7200, "2h"), (172_800, "2d"), (1_209_600, "2w")]
+    for (seconds, want) in after {
+        assert pasto.cli.age(at, std.time.Timestamp { ns: seconds * 1_000_000_000 }) == want
+    }
+}

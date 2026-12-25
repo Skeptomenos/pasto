@@ -1,0 +1,261 @@
+/// Prints a command's result the way `PastoCLIRunner.swift` does.
+namespace pasto.cli
+
+/// What a finished command prints and exits with. `out` is bytes because `get` can print an image.
+@derive(Eq)
+pub struct Printed {
+    pub code: u8,
+    pub out: Vec<u8>,
+    pub err: str,
+}
+
+/// Success, printing `text`.
+pub fn printed(text: str) -> Printed { Printed { code: 0, out: std.bytes.of_str(text), err: "" } }
+
+/// A failure with exit status `code`, printing `Error: message`.
+pub fn failed(code: u8, message: str) -> Printed { Printed { code, out: [], err: "Error: $message\n" } }
+
+/// Prints `response` to `request`. `tty` says whether stdout is a terminal, which decides between
+/// an image's bytes and a description of it.
+pub fn render(request: pasto.protocol.Request, response: pasto.protocol.Response, output: Output, tty: bool) -> Printed
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    if output.json { return render_json(response) }
+    if !response.ok { return failed(1, response.error ?? "Unknown Pasto error") }
+    match request.command {
+        "get" => render_get(response, output, tty),
+        "list" | "search" => render_items(response.items ?? [], output.quiet),
+        "pinboardsList" => render_boards(response.pinboards ?? [], output.quiet),
+        "status" => render_status(response),
+        _ => if request.command.starts_with("stack") {
+            render_stack(request.command, response)
+        } else {
+            render_other(response, output.quiet)
+        },
+    }
+}
+
+/// `response` as indented JSON without its bulky base64 fields.
+pub fn clean_json(response: pasto.protocol.Response) -> str {
+    let clean = pasto.protocol.Response { raw_image_base64: .None, raw_data_base64: .None, ..response.clone() }
+    let line = std.json.encode<pasto.protocol.Response>(clean)
+    std.json.format_pretty(line) ?? line
+}
+
+priv fn render_json(response: pasto.protocol.Response) -> Printed {
+    let code: u8 = if response.ok { 0 } else { 1 }
+    Printed { code, out: std.bytes.of_str("${clean_json(response)}\n"), err: "" }
+}
+
+priv fn render_get(response: pasto.protocol.Response, output: Output, tty: bool) -> Printed needs { std.sys.Fs, std.sys.Env } {
+    let .Some(item) = response.item.clone() else { return failed(1, "Item not found") }
+    if decoded(response.raw_data_base64) is .Some(data) {
+        let label = response.raw_data_uti ?? "format"
+        if output.path is .Some(path) { return save(path, data, "Saved $label (${data.len()} bytes) to") }
+        return if tty { print_text(data, false) } else { Printed { code: 0, out: data, err: "" } }
+    }
+    if output.ocr {
+        let text = item.ocr_text ?? ""
+        if output.path is .Some(path) { return save(path, std.bytes.of_str(text), "Saved OCR text to") }
+        return print_text(std.bytes.of_str(text), output.raw || text.is_empty())
+    }
+    if item.content_type == "image" { return render_image(item, decoded(response.raw_image_base64), output.path, tty) }
+    let paths = item.file_paths ?? []
+    let body = if paths.is_empty() { item.text_content ?? "" } else { std.text.join(paths, "\n") }
+    if output.path is .Some(path) { return save(path, std.bytes.of_str(body), "Saved item ${item.short_id} to") }
+    print_text(std.bytes.of_str(body), output.raw)
+}
+
+priv fn render_image(item: pasto.protocol.Item, bytes: Option<Vec<u8>>, path: Option<str>, tty: bool) -> Printed
+    needs { std.sys.Fs, std.sys.Env }
+{
+    if bytes is .Some(data) {
+        if path is .Some(p) { return save(p, data, "Saved image (${data.len()} bytes) to") }
+        if !tty { return Printed { code: 0, out: data.clone(), err: "" } }
+    }
+    let size = if item.image_width is .Some(w) && item.image_height is .Some(h) { "$w×$h" } else { "unknown dimensions" }
+    let text = "Image [${item.short_id}] ($size)\n"
+    let ocr = item.ocr_text ?? ""
+    if ocr.is_empty() {
+        text.push("Tip: pass `--out file.png` or pipe stdout (`pasto get ${item.index} > image.png`) to export raw image bytes.\n")
+    } else {
+        text.push("OCR:\n$ocr\n")
+    }
+    printed(text)
+}
+
+priv fn decoded(base64: Option<str>) -> Option<Vec<u8>> {
+    let .Some(text) = base64 else { return .None }
+    (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok()
+}
+
+/// `data`, ending in a newline unless `exact`.
+priv fn print_text(data: Vec<u8>, exact: bool) -> Printed {
+    let out = data.clone()
+    if !exact && (out.is_empty() || out[out.len() - 1] != '\n') { out.push('\n') }
+    Printed { code: 0, out, err: "" }
+}
+
+/// Writes `data` to `path`, where a leading `~/` is the home directory, and says so.
+priv fn save(path: str, data: Vec<u8>, done: str) -> Printed needs { std.sys.Fs, std.sys.Env } {
+    let full = expand_home(path)
+    try {
+        std.sys.Fs.write(full, data)?
+        printed("$done $full\n")
+    } catch {
+        std.sys.IoError { kind, .. } => Printed { code: 1, out: [], err: "Error writing $full: ${reason(kind)}\n" },
+    }
+}
+
+/// `path` with a leading `~` replaced by the home directory.
+pub fn expand_home(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return path.clone() }
+    if path == "~" { return home }
+    if path.starts_with("~/") { return std.path.join(home, path[2..].clone()) }
+    path.clone()
+}
+
+/// Why a file or socket operation failed, for a person.
+pub fn reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory",
+        .Denied => "Permission denied",
+        .Exists => "Already exists",
+        .NotDir => "Not a directory",
+        .IsDir => "Is a directory",
+        .TimedOut => "Timed out",
+        .BrokenPipe => "The other end closed the connection",
+        .WouldBlock => "Timed out",
+        .Other(code) => reason_code(code),
+        _ => "Input/output error",
+    }
+}
+
+priv fn reason_code(code: i32) -> str {
+    if code == 28 { return "No space left on device" }
+    if code == 98 { return "Address already in use" }
+    if code == 99 { return "Cannot assign requested address" }
+    if code == 111 { return "Connection refused" }
+    "Input/output error (errno $code)"
+}
+
+priv fn render_items(items: Vec<pasto.protocol.Item>, quiet: bool) -> Printed needs { std.sys.Clock } {
+    if items.is_empty() { return printed(if quiet { "" } else { "No matching clipboard items.\n" }) }
+    if !quiet { return printed(items_table(items)) }
+    let out = ""
+    for i in items { out.push("${i.index}\t${i.short_id}\t${i.kind}\t${one_line(i.preview)}\n") }
+    printed(out)
+}
+
+priv fn render_boards(boards: Vec<pasto.protocol.Pinboard>, quiet: bool) -> Printed {
+    if boards.is_empty() { return printed(if quiet { "" } else { "No Pinboards configured.\n" }) }
+    let out = ""
+    if !quiet { out.push("${pad("#", 4)}${pad("ID", 10)}${pad("COLOR", 10)}${pad("ITEMS", 7)}NAME\n") }
+    for b in boards {
+        if quiet {
+            out.push("${b.index}\t${b.short_id}\t${b.color_hex}\t${b.item_count}\t${one_line(b.name)}\n")
+        } else {
+            out.push("${pad("${b.index}", 4)}${pad(b.short_id, 10)}${pad(b.color_hex, 10)}${pad("${b.item_count}", 7)}${one_line(b.name)}\n")
+        }
+    }
+    printed(out)
+}
+
+priv fn render_status(response: pasto.protocol.Response) -> Printed {
+    let .Some(s) = response.status.clone() else {
+        return printed(if response.message is .Some(m) { "$m\n" } else { "" })
+    }
+    let out = "Pasto Status\n"
+    out.push("  Backend:        ${s.backend_mode} (${if s.app_running { "daemon running" } else { "offline fallback" }})\n")
+    out.push("  Capture:        ${if s.is_paused { "paused" } else { "active" }}\n")
+    out.push("  Items:          ${s.item_count} (${s.pinned_count} pinned across ${s.pinboard_count} pinboards)\n")
+    out.push("  Paste Stack:    ${if s.stack_active { "active" } else { "inactive" }} (${s.stack_count} queued)\n")
+    out.push("  Plain Text:     ${if s.plain_text_mode { "on" } else { "off" }}\n")
+    out.push("  Auto Paste:     ${if s.accessibility_trusted { "available" } else { "unavailable (needs wtype)" }}\n")
+    out.push("  MCP HTTP:       ${s.mcp_http_endpoint ?? "disabled"}\n")
+    out.push("  Socket:         ${s.socket_path}\n")
+    out.push("  Store:          ${s.store_path}\n")
+    printed(out)
+}
+
+priv fn render_stack(command: str, response: pasto.protocol.Response) -> Printed needs { std.sys.Clock } {
+    let out = ""
+    if response.message is .Some(m) { out.push("$m\n") }
+    if response.stack is .Some(stack) {
+        if command == "stackStatus" {
+            out.push("Paste Stack: ${if stack.is_active { "active" } else { "inactive" }} (${stack.items.len()} item(s))\n")
+        }
+        if !stack.items.is_empty() { out.push(items_table(stack.items)) }
+    }
+    printed(out)
+}
+
+priv fn render_other(response: pasto.protocol.Response, quiet: bool) -> Printed {
+    let message = response.message ?? "OK"
+    let .Some(item) = response.item.clone() else { return printed("$message\n") }
+    printed(if quiet { "${item.short_id}\n" } else { "$message [${item.short_id}]\n" })
+}
+
+priv fn items_table(items: Vec<pasto.protocol.Item>) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let out = "${pad("#", 4)}${pad("ID", 10)}${pad("KIND", 7)}${pad("PINBOARDS", 18)}${pad("APP", 12)}${pad("AGE", 6)}PREVIEW\n"
+    for i in items {
+        let boards = if i.pinboards.is_empty() {
+            if i.is_pinned { "★" } else { "-" }
+        } else {
+            truncated(std.text.join(i.pinboards, ","), 16)
+        }
+        out.push("${pad("${i.index}", 4)}${pad(i.short_id, 10)}${pad(i.kind, 7)}${pad(one_line(boards), 18)}")
+        out.push("${pad(one_line(truncated(i.source_app_name ?? "-", 10)), 12)}${pad(age(i.created_at, now), 6)}${one_line(i.preview)}\n")
+    }
+    out
+}
+
+/// How long before `now` the RFC 3339 time `at` was, as `now`, `5m`, `3h`, `2d` or `4w`.
+pub fn age(at: str, now: std.time.Timestamp) -> str {
+    let then = try { std.time.parse_rfc3339(at)? } catch { std.Malformed { .. } => return "?" }
+    let seconds = (now.ns - then.ns) / 1_000_000_000
+    if seconds < 60 { return "now" }
+    if seconds < 3600 { return "${seconds / 60}m" }
+    if seconds < 86_400 { return "${seconds / 3600}h" }
+    if seconds < 604_800 { return "${seconds / 86_400}d" }
+    "${seconds / 604_800}w"
+}
+
+/// `text` with control characters as spaces, so copied text can't move the cursor or add rows.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() { std.text.push_scalar(mut out, if c < 32 || (c >= 127 && c < 160) { ' ' } else { c }) }
+    out
+}
+
+priv fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+/// The first `n` characters of `text`.
+priv fn prefix(text: str, n: u64) -> str {
+    let out = ""
+    let left = n
+    for c in text.chars() {
+        if left == 0 { break }
+        left -= 1
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+priv fn truncated(text: str, max: u64) -> str {
+    if char_count(text) <= max { return text.clone() }
+    "${prefix(text, max - 3)}..."
+}
+
+/// `text` in a column `width` characters wide, always ending in a space.
+priv fn pad(text: str, width: u64) -> str {
+    let out = prefix(text, width - 1)
+    for _ in char_count(out)..width { out.push(" ") }
+    out
+}
