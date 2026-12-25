@@ -329,10 +329,13 @@ impl Drawer {
     }
 
     pub fn show(&mut self, tx: &mut Tx) {
+        if !self.open {
+            // The newest card, whatever was selected or copied since the last time.
+            self.selected = 0;
+        }
         self.open = true;
         self.hides_at = None;
         self.notice = None;
-        self.selected = self.selected.min(self.shown.len().saturating_sub(1));
         self.reveal_selected(tx);
         if self.platform == Platform::Mac {
             self.load_status(tx);

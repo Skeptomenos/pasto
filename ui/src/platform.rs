@@ -2,6 +2,7 @@
 //! system's wording; anything that calls the system uses `cfg` where it does so.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
@@ -48,6 +49,21 @@ impl Platform {
             Self::Linux => "Show in File Manager",
             Self::Mac => "Reveal in Finder",
         }
+    }
+}
+
+/// The line that opens the drawer from Hyprland, in the language its config is written in.
+pub fn hyprland_bind() -> &'static str {
+    static LUA: LazyLock<bool> = LazyLock::new(|| {
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
+        let config =
+            config.map(PathBuf::from).or_else(|| Some(std::env::home_dir()?.join(".config")));
+        config.is_some_and(|dir| dir.join("hypr/hyprland.lua").is_file())
+    });
+    if *LUA {
+        r#"hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("pasto open"))"#
+    } else {
+        "bind = SUPER SHIFT, V, exec, pasto open"
     }
 }
 

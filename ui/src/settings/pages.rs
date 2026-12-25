@@ -4,7 +4,7 @@ use rune::{El, FileDialogOptions, Icon, ScrollSpec, TextStyle, Tx, col, el, icon
 use rune_kit::{Menu as Popup, MenuItem};
 
 use super::{HISTORY_LIMITS, Menu, Preferences, Tab};
-use crate::platform::Platform;
+use crate::platform::{Platform, hyprland_bind};
 use crate::shortcuts::Action;
 use crate::theme::{BLUE, GREEN, ORANGE, PINBOARD_COLORS, RED, Theme, dot, hex, round};
 use crate::wire::{Pinboard, Request, Settings};
@@ -355,7 +355,7 @@ fn shortcuts(s: &Preferences, theme: &Theme) -> Vec<El> {
                     theme,
                 ))
                 .child(
-                    text("bind = SUPER SHIFT, V, exec, pasto open")
+                    text(hyprland_bind())
                         .font(TextStyle::new(12.0, 500.0).mono())
                         .color(theme.text)
                         .w_full()

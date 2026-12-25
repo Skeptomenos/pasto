@@ -396,3 +396,14 @@ fn changed_shortcuts_replace_the_old_ones() {
     stage.chord("alt+y");
     assert!(!stage.rt.state.previewing);
 }
+
+#[test]
+fn the_drawer_opens_on_the_newest_card() {
+    let mut stage = Stage::new();
+    stage.press(Key::Right, PLAIN);
+    assert_eq!(stage.rt.state.selected, 1);
+    stage.rt.update(Drawer::close);
+    stage.rt.update(|s, tx| s.heard(Signal::Event(Event::Items), tx));
+    stage.rt.update(Drawer::show);
+    assert_eq!(stage.rt.state.selected, 0);
+}

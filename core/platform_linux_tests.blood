@@ -99,7 +99,7 @@ test "the window in front names its app and chooses the paste shortcut" {
     provide { Live } {
         let dir = pasto.server_testkit.short_dir()?
         defer pasto.server_testkit.remove_dir(dir)
-        fake(dir, "hyprctl", "echo \"$$@\" >> \"$$D/calls\"; cat \"$$D/$$1\" 2>/dev/null")?
+        fake(dir, "hyprctl", "echo \"$$@\" >> \"$$D/calls\"; [ -e \"$$D/lua\" ] && [ \"$$2\" = focuswindow ] && exit 7; cat \"$$D/$$1\" 2>/dev/null; true")?
         fake(dir, "wtype", "echo \"$$@\" >> \"$$D/typed\"")?
         std.sys.write_text("$dir/clients", "[{\"address\":\"0x1\",\"class\":\"firefox\",\"title\":\"Docs\"},{\"address\":\"0x2\",\"class\":\"com.mitchellh.ghostty\",\"title\":\"~\"}]")?
         provide { pasto.platform.linux.ToolsOn("$dir:/usr/bin:/bin", .Some("w")) } {
@@ -111,6 +111,10 @@ test "the window in front names its app and chooses the paste shortcut" {
                 std.sys.write_text("$dir/activewindow", "{\"address\":\"0x1\",\"class\":\"firefox\"}")?
                 assert pasto.platform.Typist.focus("0x1") && !pasto.platform.Typist.focus("0x2")
                 assert saved(dir, "calls").contains("dispatch focuswindow address:0x2")
+                assert !saved(dir, "calls").contains("hl.dsp")
+                std.sys.write_text("$dir/lua", "")?
+                assert !pasto.platform.Typist.focus("0x2")
+                assert saved(dir, "calls").contains("dispatch hl.dsp.focus({ window = \"address:0x2\" })")
                 pasto.platform.Typist.type_paste()?
                 std.sys.write_text("$dir/activewindow", "{\"address\":\"0x2\",\"class\":\"com.mitchellh.ghostty\"}")?
                 pasto.platform.Typist.type_paste()?

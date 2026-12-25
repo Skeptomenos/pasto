@@ -70,7 +70,10 @@ pub layer Wtype: pasto.platform.Typist needs { Toolbox, std.sys.Process } {
     fn find_app(query: str) -> Option<str> { find_window(query) }
     fn focus(target: str) -> bool {
         if active_window() is .Some(w) && w.address == .Some(target.clone()) { return true }
-        let _ = hyprctl(["dispatch", "focuswindow", "address:$target"])
+        // Hyprland configured in Lua refuses this form and takes the second.
+        if hyprctl(["dispatch", "focuswindow", "address:$target"]).is_none() {
+            let _ = hyprctl(["dispatch", "hl.dsp.focus({ window = \"address:$target\" })"])
+        }
         false
     }
     fn type_paste() fails { pasto.DesktopError } {

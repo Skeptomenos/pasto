@@ -15,6 +15,13 @@ exec-once = pasto-ui
 bind = SUPER SHIFT, V, exec, pasto open
 ```
 
+Or, where the config is `hyprland.lua`:
+
+```lua
+hl.on("hyprland.start", function() hl.exec_cmd("pasto-ui") end)
+hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("pasto open"))
+```
+
 If `pasto` is in the same folder as `pasto-ui`, `pasto-ui` starts the daemon itself.
 
 ## Shortcuts

@@ -4,7 +4,7 @@ use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text}
 
 use super::{Preferences, pages};
 use crate::icons;
-use crate::platform::Platform;
+use crate::platform::{Platform, hyprland_bind};
 use crate::shortcuts::Action;
 use crate::theme::{BLUE, Theme, dot, hex};
 use crate::wire::Settings;
@@ -201,7 +201,7 @@ fn shortcuts(s: &Preferences, theme: &Theme) -> El {
             .child(line("Open the Paste Stack", Action::PasteStack));
     } else {
         lines = lines.child(
-            text("bind = SUPER SHIFT, V, exec, pasto open")
+            text(hyprland_bind())
                 .font(TextStyle::new(12.5, 500.0).mono())
                 .color(theme.text)
                 .w_full()
