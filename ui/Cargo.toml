@@ -4,6 +4,21 @@ version = "0.6.0"
 edition = "2024"
 license = "MIT"
 
+# `rune bundle` in this folder builds target/bundle/Pasto.app on a Mac. Build the daemon first.
+[package.metadata.rune.bundle]
+name = "Pasto"
+# The Swift app is com.pasto.Pasto; both can be installed.
+id = "com.pasto.app"
+icon = "assets/Pasto.icns"
+category = "public.app-category.productivity"
+min_macos = "15.0"
+resources = ["../core/pasto"]
+formats = ["app"]
+
+# Any string in Info.plist can be set here. This one keeps Pasto out of the Dock from the start.
+[package.metadata.rune.bundle.usage]
+LSUIElement = "1"
+
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
