@@ -172,7 +172,7 @@ fn copy_stack_and_pin_shortcuts() {
     assert_eq!(stage.sent(), [Request::on("copy", &Stage::id(0))]);
     assert!(stage.rt.state.open);
     stage.press(Key::Command('c'), Mods { shift: true, ..PRIMARY });
-    assert_eq!(stage.sent(), [Request::on("stackPush", &Stage::id(0))]);
+    assert_eq!(stage.sent(), [Request::new("stackStart")]);
     stage.press(Key::Right, PLAIN);
     stage.command('p');
     let board = stage.rt.state.boards[0].id.clone();
