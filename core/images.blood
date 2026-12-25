@@ -1,0 +1,57 @@
+/// Image decoding behind a service, so tests can do without it and another decoder can replace it.
+namespace pasto
+
+@derive(Copy, Eq, Show)
+pub struct ImageSize {
+    pub width: i64,
+    pub height: i64,
+}
+
+pub shareable service Images default Images.Native {
+    /// The size in the image's header, or `None` when these bytes aren't an image it can read.
+    fn size(bytes: [u8]) -> Option<ImageSize>;
+    /// A PNG or JPEG whose longest side is at most `max_side`, or `None` when it can't be decoded.
+    /// It never enlarges.
+    fn thumbnail(bytes: [u8], max_side: u64) -> Option<Vec<u8>>;
+}
+
+pub const THUMBNAIL_SIDE: u64 = 560
+
+/// Reads PNG, JPEG, GIF, WebP, BMP, QOI and PPM with Blood's `image` package. Pictures over 64
+/// million pixels are refused before any pixel is decoded.
+pub layer Images.Native: Images {
+    fn size(bytes: [u8]) -> Option<ImageSize> { native_size(bytes) }
+    fn thumbnail(bytes: [u8], max_side: u64) -> Option<Vec<u8>> { (try native_thumbnail(bytes, max_side)).ok() }
+}
+
+priv fn image_caps() -> image.Caps { image.Caps { max_pixels: 64_000_000 } }
+
+priv fn native_size(bytes: [u8]) -> Option<ImageSize> {
+    let h = image.probe(bytes, image_caps())?
+    if h.w == 0 || h.h == 0 { return .None }
+    .Some(ImageSize { width: h.w.to_i64(), height: h.h.to_i64() })
+}
+
+priv fn native_thumbnail(bytes: [u8], max_side: u64) -> Vec<u8> fails { image.Error } {
+    let src = image.decode(bytes, image_caps())?
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    let longest = std.num.max(w, h)
+    let small = if longest <= max_side {
+        src
+    } else {
+        let tw = std.num.max((w * max_side + longest / 2) / longest, 1)
+        let th = std.num.max((h * max_side + longest / 2) / longest, 1)
+        image.resample(src, tw.to_u32(), th.to_u32(), .Lanczos)?
+    }
+    if is_opaque(small) { image.jpeg_encode_420(small, 70)? } else { image.png_encode(small)? }
+}
+
+priv fn is_opaque(img: image.Image) -> bool {
+    let at: u64 = 3
+    while at < img.pixels.len() {
+        if img.pixels[at] != 255 { return false }
+        at += 4
+    }
+    true
+}

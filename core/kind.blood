@@ -1,0 +1,229 @@
+/// What a clip is: its card kind, the link or colour it holds, and whether it looks like code.
+namespace pasto.kind
+
+pub const ALL: [str; 6] = ["text", "link", "image", "file", "color", "code"]
+
+/// What the core works out about a piece of text when it's stored or edited.
+@derive(Eq, Show)
+pub struct Detected {
+    pub kind: str,
+    pub color_hex: Option<str>,
+    pub url: Option<str>,
+}
+
+pub fn detect(text: str) -> Detected {
+    if pasto.color.parse(text) is .Some(c) { return Detected { kind: "color", color_hex: .Some(c.hex()), url: .None } }
+    if single_url(text) is .Some(url) { return Detected { kind: "link", color_hex: .None, url: .Some(url) } }
+    Detected { kind: if looks_like_code(text) { "code" } else { "text" }, color_hex: .None, url: .None }
+}
+
+/// The `http` or `https` address `text` holds, when that's all it holds.
+pub fn single_url(text: str) -> Option<str> {
+    let t = pasto.text.trim(text)
+    let lower = std.text.ascii_lower_str(pasto.text.prefix(t, 8))
+    let start: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { return .None }
+    let end = t.len()
+    for i in start..t.len() {
+        let b = t.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            end = i
+            break
+        }
+    }
+    for c in t.chars() {
+        if c < 0x20 || c == 0x7F || pasto.text.is_space(c) || pasto.text.is_newline(c) { return .None }
+    }
+    if is_authority(t[start..end]) { .Some(t) } else { .None }
+}
+
+/// Whether `s` is `[user@]host[:port]` with a host.
+priv fn is_authority(s: str) -> bool {
+    let from: u64 = if (try s.rfind("@")).ok() is .Some(at) { at + 1 } else { 0 }
+    let host = s[from..].clone()
+    if host.starts_with("[") { return host.contains("]") && host.len() > 2 }
+    if (try host.find(":")).ok() is .Some(colon) {
+        for i in colon + 1..host.len() {
+            if !std.text.is_ascii_digit(host.byte(i)) { return false }
+        }
+        host = host[0..colon].clone()
+    }
+    if host.is_empty() { return false }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b == '<' || b == '>' || b == '"' || b == '{' || b == '}' || b == '|' || b == '\\' || b == '^' || b == '`' || b == '%' { return false }
+    }
+    true
+}
+
+const STRONG_PREFIXES: [str; 33] = [
+    "import ", "from ", "package ", "#include", "#!/",
+    "func ", "struct ", "class ", "enum ", "protocol ", "extension ", "@main", "@Test",
+    "const ", "let ", "var ", "export ", "function ", "interface ", "type ",
+    "def ", "async def ", "pub fn ", "fn ", "impl ",
+    "SELECT ", "INSERT INTO ", "UPDATE ", "CREATE TABLE ",
+    "<!DOCTYPE", "<html", "<div", "<svg",
+]
+
+const SHELL_PREFIXES: [str; 16] = [
+    "brew ", "git ", "npm ", "pnpm ", "yarn ", "cargo ", "docker ", "kubectl ",
+    "curl ", "python3 ", "swift ", "xcodebuild ", "make ", "cd ", "mkdir ", "export ",
+]
+
+priv fn starts_with_any(s: str, prefixes: [str]) -> bool {
+    for p in prefixes {
+        if s.starts_with(p) { return true }
+    }
+    false
+}
+
+/// A guess from the shape of the text: JSON, a shell command, a line that opens like source code,
+/// or several lines with enough punctuation that prose doesn't use.
+pub fn looks_like_code(text: str) -> bool {
+    let t = pasto.text.trim(text)
+    if pasto.text.count(pasto.text.prefix(t, 10)) < 10 { return false }
+    let one_line = !t.contains("\n")
+    if one_line && (t.starts_with("http://") || t.starts_with("https://")) { return false }
+    if pasto.color.parse(t).is_some() { return false }
+    if t.starts_with("{") && t.ends_with("}") && t.contains(":") { return true }
+    if t.starts_with("[") && t.ends_with("]") && t.contains("{") { return true }
+    if one_line && starts_with_any(t, SHELL_PREFIXES) { return true }
+
+    let lines = pasto.text.split_lines(t)
+    for i in 0..std.num.min(lines.len(), 8) {
+        if starts_with_any(pasto.text.trim_spaces(lines[i]), STRONG_PREFIXES) { return true }
+    }
+    if lines.len() < 2 { return false }
+
+    let signals: u64 = 0
+    if t.contains("{") && t.contains("}") { signals += 2 }
+    if t.contains("->") || t.contains("=>") || t.contains(":=") { signals += 2 }
+    if t.contains("();") || t.contains("});") { signals += 2 }
+    let indented: u64 = 0
+    let ended: u64 = 0
+    for line in lines {
+        if line.starts_with("  ") || line.starts_with("\t") { indented += 1 }
+        let l = pasto.text.trim_spaces(line)
+        if l.ends_with(";") || l.ends_with("{") { ended += 1 }
+    }
+    if indented >= 2 { signals += 1 }
+    if ended >= 2 { signals += 1 }
+    signals >= 3
+}
+
+/// MIME types and the names macOS gives the same formats.
+const TYPE_NAMES: [(str, str); 13] = [
+    (PLAIN, "public.utf8-plain-text"), (HTML, "public.html"), (RTF, "public.rtf"),
+    (URI_LIST, "public.file-url"), ("image/png", "public.png"), ("image/jpeg", "public.jpeg"),
+    ("image/tiff", "public.tiff"), ("image/heic", "public.heic"), ("application/pdf", "com.adobe.pdf"),
+    ("image/gif", "com.compuserve.gif"), ("image/webp", "org.webmproject.webp"),
+    ("image/bmp", "com.microsoft.bmp"), ("image/svg+xml", "public.svg-image"),
+]
+
+/// Labels by a part of the format's name; the first match wins.
+const LABELS: [(str, str); 18] = [
+    ("png", "PNG"), ("tiff", "TIFF"), ("pdf", "PDF"), ("illustrator", "AI"),
+    ("affinitydesigner", "AFDESIGN"), ("affinityphoto", "AFPHOTO"), ("affinitypublisher", "AFFINITY"),
+    ("seriflabs", "AFFINITY"), ("heic", "HEIC"), ("jpeg", "JPEG"), ("jpg", "JPEG"), ("html", "HTML"),
+    ("rtfd", "RTFD"), ("rtf", "RTF"), ("text/plain", "TXT"), ("plain-text", "TXT"), ("utf8", "TXT"),
+    ("svg", "SVG"),
+]
+
+/// The short name of a stored format, such as `PNG` or `HTML`.
+pub fn format_label(format: str) -> str {
+    let lower = std.text.ascii_lower_str(format)
+    for l in LABELS {
+        if lower.contains(l.0) { return l.1.clone() }
+    }
+    let base = lower.split(";")[0].replace("/", ".")
+    let parts = base.split(".")
+    let last = parts[parts.len() - 1].clone()
+    let name = std.text.strip_prefix(last, "x-") ?? last
+    if name.is_empty() { "DATA" } else { std.text.ascii_upper_str(name) }
+}
+
+/// The name the store uses for a format given by its MIME type, its macOS type or its short label.
+/// Formats without a MIME type keep their macOS name.
+pub fn canonical_format(name: str) -> str {
+    let lower = std.text.ascii_lower_str(pasto.text.trim(name))
+    for t in TYPE_NAMES {
+        if lower == t.1 || (lower == std.text.ascii_lower_str(format_label(t.0)) && t.0 != URI_LIST) { return t.0.clone() }
+    }
+    match lower {
+        "text" | "text/plain" | "text/plain;charset=utf8" | "utf8_string" | "string" | "public.plain-text" => PLAIN.clone(),
+        "application/rtf" | "text/richtext" => RTF.clone(),
+        "jpg" | "image/jpg" => "image/jpeg",
+        _ => lower.clone(),
+    }
+}
+
+/// The macOS type for a format the store knows by its MIME type. Other names come back unchanged.
+pub fn to_uti(format: str) -> str {
+    for t in TYPE_NAMES {
+        if format == t.0 { return t.1.clone() }
+    }
+    format.clone()
+}
+
+/// The format of image or PDF data, told from its first bytes.
+pub fn sniff(data: [u8]) -> Option<str> {
+    let head = std.text.from_utf8_lossy(data[0..std.num.min(data.len(), 32)])
+    if starts(data, 0, b"\x89PNG") { return .Some("image/png") }
+    if starts(data, 0, b"\xFF\xD8\xFF") { return .Some("image/jpeg") }
+    if starts(data, 0, b"GIF8") { return .Some("image/gif") }
+    if starts(data, 0, b"RIFF") && starts(data, 8, b"WEBP") { return .Some("image/webp") }
+    if starts(data, 0, b"II*\x00") || starts(data, 0, b"MM\x00*") { return .Some("image/tiff") }
+    if starts(data, 0, b"%PDF-") { return .Some("application/pdf") }
+    if starts(data, 4, b"ftyp") && (head.contains("heic") || head.contains("heix") || head.contains("mif1")) { return .Some("image/heic") }
+    if starts(data, 4, b"ftypavif") { return .Some("image/avif") }
+    if starts(data, 0, b"BM") { return .Some("image/bmp") }
+    .None
+}
+
+priv fn starts(data: [u8], at: u64, mark: [u8]) -> bool {
+    data.len() >= at + mark.len() && data[at..at + mark.len()].eq(mark)
+}
+
+pub const PLAIN: str = "text/plain;charset=utf-8"
+pub const RTF: str = "text/rtf"
+pub const HTML: str = "text/html"
+pub const URI_LIST: str = "text/uri-list"
+
+@derive(Copy, Eq, Show)
+pub enum DateFilter {
+    Today,
+    Yesterday,
+    Last7Days,
+    Last30Days,
+}
+
+pub fn DateFilter.parse(raw: str) -> Option<DateFilter> {
+    match std.text.ascii_lower_str(raw) {
+        "today" | "1d" => .Some(.Today),
+        "yesterday" => .Some(.Yesterday),
+        "week" | "7d" | "last7days" | "last-week" => .Some(.Last7Days),
+        "month" | "30d" | "last30days" | "last-month" => .Some(.Last30Days),
+        _ => .None,
+    }
+}
+
+const DAY_NS: i64 = 86_400_000_000_000
+
+/// A half-open span of wall-clock time, in nanoseconds since 1970.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from_ns: i64,
+    pub to_ns: i64,
+}
+
+/// The span a filter covers at `now`, where `offset_s` is the local time zone's offset from UTC.
+/// A day is 24 hours at that offset, so one that changes the clocks can be an hour out.
+pub fn DateFilter.span(f: DateFilter, now: std.time.Timestamp, offset_s: i64) -> Span {
+    let offset = offset_s * 1_000_000_000
+    let midnight = (now.ns + offset).div_floor(DAY_NS) * DAY_NS - offset
+    match f {
+        .Today => Span { from_ns: midnight, to_ns: midnight + DAY_NS },
+        .Yesterday => Span { from_ns: midnight - DAY_NS, to_ns: midnight },
+        .Last7Days => Span { from_ns: now.ns - 7 * DAY_NS, to_ns: std.i64.MAX },
+        .Last30Days => Span { from_ns: now.ns - 30 * DAY_NS, to_ns: std.i64.MAX },
+    }
+}

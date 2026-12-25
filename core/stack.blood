@@ -1,0 +1,103 @@
+/// The Paste Stack: item IDs queued to be pasted in order. It lives in memory only, and the last
+/// pop or removal can be undone once.
+namespace pasto.stack
+
+@derive(Eq, Show)
+pub struct Removed {
+    pub id: str,
+    pub index: u64,
+}
+
+@derive(Eq, Show)
+pub struct Stack {
+    pub active: bool,
+    pub ids: Vec<str>,
+    /// What undo puts back, in ascending order of the index each ID had.
+    pub undo: Vec<Removed>,
+}
+
+pub fn Stack.new() -> Stack { Stack { active: false, ids: [], undo: [] } }
+
+/// Activates the stack and queues the `ids` that aren't in it yet.
+pub fn Stack.start(mut s: Stack, ids: Vec<str>) {
+    s.active = true
+    for id in ids {
+        if !s.ids.contains(id) { s.ids.push(id.clone()) }
+    }
+}
+
+/// Queues `id` last, moving it there if it was already queued.
+pub fn Stack.enqueue(mut s: Stack, id: str) {
+    s.ids.retain { x => x != id }
+    s.ids.push(id.clone())
+}
+
+/// Takes the next ID off the stack.
+pub fn Stack.pop(mut s: Stack) -> Option<str> {
+    if s.ids.is_empty() { return .None }
+    let id = s.ids[0].clone()
+    s.take([id.clone()])
+    .Some(id)
+}
+
+/// Removes `ids` in one step, so one undo brings all of them back.
+pub fn Stack.take(mut s: Stack, ids: Vec<str>) {
+    let kept: Vec<str> = []
+    let removed: Vec<Removed> = []
+    for i in 0..s.ids.len() {
+        let id = s.ids[i].clone()
+        if ids.contains(id) { removed.push(Removed { id, index: i }) } else { kept.push(id) }
+    }
+    if removed.is_empty() { return }
+    s.ids = kept
+    s.undo = removed
+}
+
+/// Puts back what the last pop or removal took. `false` means there was nothing to undo.
+pub fn Stack.undo_last(mut s: Stack) -> bool {
+    if s.undo.is_empty() { return false }
+    let removed = std.mem.take(mut s.undo)
+    for r in removed {
+        if !s.ids.contains(r.id) {
+            let at = std.num.min(r.index, s.ids.len())
+            s.ids.insert(at, r.id.clone()) ?? ()
+        }
+    }
+    true
+}
+
+/// Moves `id` to the 0-based `index`. `false` means the stack has no such ID or place.
+pub fn Stack.move_to(mut s: Stack, id: str, index: u64) -> bool {
+    if index >= s.ids.len() || !s.ids.contains(id) { return false }
+    s.ids.retain { x => x != id }
+    s.ids.insert(index, id.clone()) ?? ()
+    true
+}
+
+pub fn Stack.reverse(mut s: Stack) { s.ids.reverse() }
+
+pub fn Stack.clear(mut s: Stack) {
+    s.ids = []
+    s.undo = []
+}
+
+/// Forgets deleted items, including any that undo would bring back. `true` if the queue changed.
+pub fn Stack.forget(mut s: Stack, deleted: Vec<str>) -> bool {
+    let before = s.ids.len()
+    s.ids.retain { x => !deleted.contains(x) }
+    s.undo.retain { r => !deleted.contains(r.id) }
+    s.ids.len() != before
+}
+
+/// Joins `parts` with a preset (`newline`, `comma`, `tab`, `space` or `bullets`) or with any other
+/// text, where `\n` and `\t` stand for a line break and a tab.
+pub fn join(parts: Vec<str>, separator: str) -> str {
+    match std.text.ascii_lower_str(separator) {
+        "newline" => std.text.join(parts, "\n"),
+        "comma" => std.text.join(parts, ", "),
+        "tab" => std.text.join(parts, "\t"),
+        "space" => std.text.join(parts, " "),
+        "bullets" => std.text.join([ "- $p" for p in parts ], "\n"),
+        _ => std.text.join(parts, separator.replace("\\n", "\n").replace("\\t", "\t")),
+    }
+}
