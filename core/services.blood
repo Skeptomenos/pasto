@@ -3,7 +3,10 @@
 /// Time, files and randomness use `std.sys.Clock`, `std.sys.Fs` and `std.sys.Random`.
 namespace pasto
 
-/// One clipboard representation: a MIME type such as `text/html`, and its bytes.
+/// One clipboard representation and its bytes. `mime` is the format's MIME type on every platform,
+/// so stores and clients agree. Formats that have none keep the platform's own name, such as the
+/// type `com.adobe.illustrator.ai` on macOS. `pasto.kind.to_uti` and `pasto.kind.canonical_format`
+/// convert.
 @derive(Eq)
 pub struct Format {
     pub mime: str,
@@ -14,6 +17,16 @@ pub struct Format {
 @derive(Eq, Show)
 pub struct DesktopError {
     pub message: str,
+}
+
+/// Why the paste shortcut can't be sent. `reason` completes "Copied item to clipboard, but ...", with
+/// no full stop, and `fix` is a sentence. On macOS without Accessibility permission they are
+/// `Accessibility permission is required to simulate ⌘V` and `Enable Pasto in System Settings →
+/// Privacy & Security → Accessibility.`, which gives the Swift app's messages word for word.
+@derive(Eq, Show)
+pub struct PasteBlock {
+    pub reason: str,
+    pub fix: str,
 }
 
 /// Writes the system clipboard. Reading it is the capture code's job.
@@ -27,8 +40,9 @@ pub shareable service Clipboard {
 
 /// Types the paste shortcut into another window.
 pub shareable service Paste {
-    /// Whether the shortcut can be sent at all. Reported to clients as `accessibilityTrusted`.
-    fn available() -> bool;
+    /// What stops the shortcut from being sent, such as a missing permission or tool. `None` means it
+    /// can be sent, which clients see as `accessibilityTrusted`. Asking must not prompt the user.
+    fn blocked() -> Option<PasteBlock>;
     /// The running app whose name or class matches `query` without regard to case: an exact match
     /// first, then a name containing it. The answer is an opaque handle for `send`.
     fn find_app(query: str) -> Option<str>;
@@ -65,7 +79,8 @@ pub shareable service DesktopControl {
     fn log() -> DesktopLog;
     /// The clipboard's `mime` bytes as text, or `None` when that format isn't there.
     fn clipboard_text(mime: str) -> Option<str>;
-    fn set_paste_available(on: bool);
+    /// Makes `blocked` answer `block`.
+    fn set_paste_block(block: Option<PasteBlock>);
     fn set_ui_connected(on: bool);
     fn set_apps(names: Vec<str>);
     /// Makes every later clipboard write and paste fail with `message`; `None` makes them work.
@@ -74,7 +89,7 @@ pub shareable service DesktopControl {
 
 priv struct DesktopState {
     log: DesktopLog,
-    paste_available: bool,
+    block: Option<PasteBlock>,
     ui_connected: bool,
     apps: Vec<str>,
     failure: Option<str>,
@@ -86,14 +101,14 @@ pub layer Desktop.Memory: Clipboard, Paste, Drawer, DesktopControl {
     let state: Shared<Mutex<DesktopState>> = Shared.new_mutex<DesktopState>(desktop_empty())
 
     fn write(formats: [Format]) fails { DesktopError } { desktop_write(state, formats)? }
-    fn available() -> bool { state.with_mutex { mut s => s.paste_available } }
+    fn blocked() -> Option<PasteBlock> { state.with_mutex { mut s => s.block.clone() } }
     fn find_app(query: str) -> Option<str> { state.with_mutex { mut s => desktop_find(s.apps, query) } }
     fn send(target: Option<str>) fails { DesktopError } { desktop_send(state, target)? }
     fn open() -> bool { state.with_mutex { mut s => desktop_open(mut s) } }
     fn close() { state.with_mutex { mut s => desktop_close(mut s) } }
     fn log() -> DesktopLog { state.with_mutex { mut s => s.log.clone() } }
     fn clipboard_text(mime: str) -> Option<str> { state.with_mutex { mut s => format_text(s.log.clipboard, mime) } }
-    fn set_paste_available(on: bool) { state.with_mutex { mut s => { s.paste_available = on } } }
+    fn set_paste_block(block: Option<PasteBlock>) { state.with_mutex { mut s => { s.block = block.clone() } } }
     fn set_ui_connected(on: bool) { state.with_mutex { mut s => { s.ui_connected = on } } }
     fn set_apps(names: Vec<str>) { state.with_mutex { mut s => { s.apps = names.clone() } } }
     fn set_failure(message: Option<str>) { state.with_mutex { mut s => { s.failure = message.clone() } } }
@@ -102,7 +117,7 @@ pub layer Desktop.Memory: Clipboard, Paste, Drawer, DesktopControl {
 priv fn desktop_empty() -> DesktopState {
     DesktopState {
         log: DesktopLog { clipboard: [], clipboard_writes: 0, pastes: [], drawer_open: false, calls: [] },
-        paste_available: true,
+        block: .None,
         ui_connected: true,
         apps: [],
         failure: .None,
