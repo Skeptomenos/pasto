@@ -193,6 +193,7 @@ fn real_daemon_understands_this_client() {
         auto_delete_interval: Some("sevenDays".into()),
         sort_order: Some("Date Added".into()),
         ignored_apps: Some(vec!["org.example.App".into()]),
+        link_previews_enabled: Some(false),
         ..Settings::default()
     };
     let mut wanted = before;

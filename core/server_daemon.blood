@@ -134,7 +134,7 @@ priv fn store(mut l: Live, clip: pasto.ingest.Clip)
 }
 
 /// Ends helpers that are done or late, and starts the next ones.
-priv fn run_helpers(mut l: Live, setup: Setup) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+priv fn run_helpers(mut l: Live, setup: Setup) needs { sql.Db, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let now = std.sys.Clock.now()
     let all = std.mem.take(mut l.helpers)
     for h in move all {
@@ -147,6 +147,8 @@ priv fn run_helpers(mut l: Live, setup: Setup) needs { std.sys.Clock, std.sys.Pr
     }
     while l.helpers.len() < MAX_HELPERS && !l.waiting.is_empty() {
         let .Some(next) = l.waiting.pop_front() else { break }
+        // Link previews may have been turned off while this one waited.
+        if next.url.is_some() && !pasto.ingest.opens_links() { continue }
         let cmd = std.sys.command(setup.program)
         for a in ["enrich", setup.socket.clone(), setup.token.clone(), next.id.clone()] { std.sys.arg(mut cmd, a) }
         let options = std.sys.SpawnOptions.piped()

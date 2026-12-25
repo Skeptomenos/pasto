@@ -402,6 +402,23 @@ test "rich text keeps every format until it's edited" {
     }
 }
 
+test "links aren't looked up when link previews are off" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
+        provide { sql.sqlite.Memory } {
+            pasto.store.init()?
+            let st = new_state()
+            let _ = run(mut st, changes("{\"linkPreviewsEnabled\":false}")?)
+            let id = add(mut st, "https://example.com/reset?token=1")
+            assert run(mut st, on("get", id)).item.get()?.kind == "link"
+            let _ = run(mut st, pasto.protocol.Request { text: .Some("https://example.com/2"), ..on("editText", id) })
+            assert st.take_wanted().is_empty()
+            let _ = run(mut st, changes("{\"linkPreviewsEnabled\":true}")?)
+            let _ = add(mut st, "https://example.com/3")
+            assert st.take_wanted().len() == 1
+        }
+    }
+}
+
 test "captures follow the settings, the Paste Stack and plain text mode" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, pasto.Images.Native, pasto.Desktop.Memory } {
         provide { sql.sqlite.Memory } {

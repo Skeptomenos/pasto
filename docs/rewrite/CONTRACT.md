@@ -48,7 +48,8 @@ Events: `itemsChanged`, `pinboardsChanged`, `stackChanged`, `settingsChanged`, `
 clear error when no UI is subscribed.
 
 Items also carry `sourceAppColorHex` (optional). `settings` uses the key names, defaults and
-clamps in `SettingsManager.swift` and `Constants.swift`.
+clamps in `SettingsManager.swift` and `Constants.swift`, plus `linkPreviewsEnabled` (default `true`):
+when it's off, Pasto never opens a copied link.
 
 ## Platform mapping
 

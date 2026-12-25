@@ -579,6 +579,17 @@ fn rules(s: &Preferences, theme: &Theme, layer: &mut Vec<El>) -> Vec<El> {
     }
     sections.push(section("Sensitive Sources", theme, sources));
     sections.push(section(
+        "Links",
+        theme,
+        vec![setting!(
+            s,
+            theme,
+            link_previews_enabled,
+            "Link previews",
+            "Open links you copy to get their title and picture. The website sees the visit"
+        )],
+    ));
+    sections.push(section(
         "What to Keep",
         theme,
         vec![

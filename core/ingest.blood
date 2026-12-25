@@ -144,8 +144,17 @@ priv fn add(mut state: pasto.commands.State, new: pasto.store.NewItem) -> pasto.
     added
 }
 
-/// Asks for the title and preview of a link item.
+/// Whether copied links may be opened. Not while the settings can't be read.
+pub fn opens_links() -> bool needs { sql.Db } {
+    match try pasto.store.settings() {
+        .Ok(s) => s.link_previews_enabled != .Some(false),
+        .Err(_) => false,
+    }
+}
+
+/// Asks for the title and preview of a link item, unless the user doesn't want copied links opened.
 pub fn want_link(mut state: pasto.commands.State, key: pasto.store.Key) needs { sql.Db } fails { sql.Error } {
+    if !opens_links() { return }
     if pasto.store.item(key.seq)?.detected_url is .Some(url) {
         state.wanted.push(pasto.commands.Wanted { id: key.id.clone(), url: .Some(url.clone()) })
     }

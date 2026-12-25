@@ -29,6 +29,7 @@ pub struct Settings {
     @std.Json(rename: "ignoredApps", default: true, omit_empty: true) pub ignored_apps: Option<Vec<str>>,
     @std.Json(rename: "ignoreRemoteClipboard", default: true, omit_empty: true) pub ignore_remote_clipboard: Option<bool>,
     @std.Json(rename: "ignorePasswordManagers", default: true, omit_empty: true) pub ignore_password_managers: Option<bool>,
+    @std.Json(rename: "linkPreviewsEnabled", default: true, omit_empty: true) pub link_previews_enabled: Option<bool>,
 }
 
 @derive(std.Json, Eq)
