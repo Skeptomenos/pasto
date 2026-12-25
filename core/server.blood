@@ -313,7 +313,7 @@ priv fn receive(mut c: Client) -> Option<u64> needs { std.sys.Net } {
 
 /// Reads what arrived and answers a whole request. Returns whether the client stays open.
 priv fn Server.on_readable(mut s: Server, mut c: Client) -> bool
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, Backend, Chores }
 {
     let from = c.inbox.len()
     let .Some(got) = receive(mut c) else { return true }
@@ -330,7 +330,7 @@ priv fn Server.on_readable(mut s: Server, mut c: Client) -> bool
 
 /// Answers the request line in `c.inbox` once its newline, or the end, has arrived.
 priv fn Server.read_line(mut s: Server, mut c: Client, from: u64, ended: bool) -> bool
-    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Poll, Backend, Chores }
 {
     let newline = std.bytes.find_byte(c.inbox, from, c.inbox.len(), '\n')
     if newline > MAX_LINE {
@@ -365,7 +365,7 @@ priv fn put_line(mut out: std.bytes.Bytes, line: str) {
 
 /// Runs one request.
 priv fn Server.respond(mut s: Server, request: pasto.protocol.Request, line: str) -> pasto.protocol.Response
-    needs { std.sys.Net, std.sys.Stdio, std.sys.Poll, Backend, Hub, Chores }
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Poll, Backend, Chores }
 {
     if Chores.internal(request.command, line) is .Some(answer) { return answer }
     let response = Backend.run(request)
@@ -390,7 +390,7 @@ priv layer Backend.Through(url: Option<str>): Backend needs { Backend } {
 
 /// Answers the HTTP request in `c.inbox` once it's whole.
 priv fn Server.read_http(mut s: Server, mut c: Client, ended: bool) -> bool
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, Backend, Hub }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, Backend }
 {
     let step = provide { Backend.Through(s.mcp_url()) } { pasto.mcp.http_step(c.inbox, s.endpoint) }
     match move step {

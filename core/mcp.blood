@@ -147,13 +147,15 @@ priv fn initialized(version: str) -> str {
     "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"resources\":{\"subscribe\":false,\"listChanged\":false}},\"serverInfo\":{\"name\":\"pasto-mcp\",\"version\":\"$release\"}}"
 }
 
-/// The raw JSON of `key` in the object `json`.
+/// The raw JSON of `key` in the object `json`, or `None` when it's missing or malformed.
 priv fn raw_arg(json: str, key: str) -> Option<str> {
-    let found = try {
-        let at = std.json.Cursor.new(json).opt_field(key)?
-        if at is .Some(c) { std.bytes.to_str(c.raw()?) ?? "" } else { "" }
-    } catch { std.json.Bad { .. } => "" }
-    if found.is_empty() { .None } else { .Some(found) }
+    let found = try find_arg(json, key)
+    if found is .Ok(raw) { raw.clone() } else { .None }
+}
+
+priv fn find_arg(json: str, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(c) = std.json.Cursor.new(json).opt_field(key)? else { return .None }
+    (try std.bytes.to_str(c.raw()?)).ok()
 }
 
 /// `key` as text. Whole numbers count too, because models often send item numbers unquoted.

@@ -18,7 +18,7 @@ priv struct Helper { child: std.sys.IoChild, until: u64 }
 priv struct Live {
     state: pasto.commands.State,
     helpers: Vec<Helper>,
-    waiting: Vec<pasto.commands.Wanted>,
+    waiting: std.VecDeque<pasto.commands.Wanted>,
     next_clean: u64,
     next_look: u64,
 }
@@ -56,7 +56,7 @@ pub layer Core(program: str, socket: str, token: str, store_path: str, home: str
 
 priv fn begin(store_path: str, socket: str, home: str) -> Shared<Mutex<Live>> {
     let state = pasto.commands.State.new("ipc", pasto.commands.Paths { store: store_path.clone(), socket: socket.clone(), home: home.clone() })
-    Shared.new_mutex<Live>(Live { state, helpers: [], waiting: [], next_clean: 0, next_look: 0 })
+    Shared.new_mutex<Live>(Live { state, helpers: [], waiting: std.VecDeque.new(), next_clean: 0, next_look: 0 })
 }
 
 /// Ends the helpers along with the daemon.
@@ -79,8 +79,8 @@ priv fn tell_all(mut l: Live) needs { pasto.server.Hub } {
 /// Passes on the events and lookups that the last piece of work caused.
 priv fn settle(mut l: Live) needs { pasto.server.Hub } {
     for event in l.state.take_events() { pasto.server.Hub.emit(event) }
-    for w in l.state.take_wanted() { l.waiting.push(w.clone()) }
-    while l.waiting.len() > MAX_WAITING { l.waiting.remove(0) ?? break }
+    for w in l.state.take_wanted() { l.waiting.push_back(w.clone()) }
+    while l.waiting.len() > MAX_WAITING { let _ = l.waiting.pop_front() }
 }
 
 /// Does what's due and answers how long until there's more.
@@ -146,7 +146,7 @@ priv fn run_helpers(mut l: Live, setup: Setup) needs { std.sys.Clock, std.sys.Pr
         }
     }
     while l.helpers.len() < MAX_HELPERS && !l.waiting.is_empty() {
-        let next = l.waiting.remove(0) ?? break
+        let .Some(next) = l.waiting.pop_front() else { break }
         let cmd = std.sys.command(setup.program)
         for a in ["enrich", setup.socket.clone(), setup.token.clone(), next.id.clone()] { std.sys.arg(mut cmd, a) }
         let options = std.sys.SpawnOptions.piped()

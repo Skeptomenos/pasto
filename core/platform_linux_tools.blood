@@ -21,9 +21,9 @@ pub layer ToolsOn(path: str, display: Option<str>): Toolbox needs { std.sys.Fs }
 priv fn look_along(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
     for dir in path.split(":") {
         if !dir.starts_with("/") { continue }
-        let path = std.path.join(dir, name)
-        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) {
-            if st.mode.to_u32() & 0o170000 == 0o100000 && st.mode.to_u32() & 0o111 != 0 { return .Some(path) }
+        let file = std.path.join(dir, name)
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))) is .Ok(st) {
+            if st.mode.to_u32() & 0o170000 == 0o100000 && st.mode.to_u32() & 0o111 != 0 { return .Some(file) }
         }
     }
     .None

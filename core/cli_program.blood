@@ -98,7 +98,7 @@ pub fn run() -> u8
     }
     match asked {
         .Help => pasto.cli.show(pasto.cli.printed(pasto.cli.HELP)),
-        .Version => pasto.cli.show(pasto.cli.printed("pasto 0.6.0\n")),
+        .Version => pasto.cli.show(pasto.cli.printed("${pasto.cli.VERSION}\n")),
         .Daemon { capture, socket } => run_daemon(capture, pasto.server.socket_path(socket)),
         .ImportLegacy { path, socket } => run_import(path, pasto.server.socket_path(socket)),
         .Mcp { http, host, port, socket } => {
@@ -218,7 +218,8 @@ priv fn run_import(path: Option<str>, socket: str) -> u8
             pasto.legacy.import(from, std.path.parent(store_path) ?? ".")?
         }
         // A running daemon has the drawer read everything again.
-        let _ = try pasto.capture.tell(socket, pasto.capture.Report { command: pasto.capture.IMPORTED, token: "" })
+        let told = try pasto.capture.tell(socket, pasto.capture.Report { command: pasto.capture.IMPORTED, token: "" })
+        if told is .Err(.Failed(why)) { std.sys.Stdio.eprintln("Restart the Pasto daemon to see the imported items: $why") }
         pasto.cli.show(pasto.cli.printed(import_summary(r)))
     } catch {
         pasto.store.StoreError { message } => pasto.cli.show_failure(message),
