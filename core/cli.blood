@@ -1,0 +1,545 @@
+/// Turns `pasto` arguments into something to run. Commands, aliases, flags and error text match
+/// `PastoCLIParser.swift`; only macOS wording differs.
+namespace pasto.cli
+
+pub const VERSION: str = "pasto 0.6.0"
+pub const MCP_PORT: u16 = 19845
+
+pub const HELP: str = """
+    pasto — Command-line interface for Pasto visual clipboard manager
+
+    USAGE:
+      pasto <command> [options] [arguments]
+
+    CLIPBOARD & HISTORY:
+      add [text...]              Add text (or stdin), --image <path>, or --file <path>
+      list, ls                   List recent clipboard items (--kind, --app, --pinboard, --since)
+      search, find <query>       Search text, titles, links, apps, files, and image OCR
+      get, cat [target]          Print raw content of an item to stdout (default: 1 = latest)
+      copy, cp [target]          Copy item back to the clipboard (--plain)
+      paste [target]             Copy item and paste it into the active or --app <name> window
+
+    ORGANIZE & PINBOARDS:
+      pin <target> [pinboard]    Pin item (optionally into a named Pinboard; --create)
+      unpin <target> [pinboard]  Remove item from a Pinboard (or unpin completely)
+      rename <target> [title]    Set or --clear custom card title
+      rm, delete <target...>     Delete one or more items from history
+      clear --yes                Clear unpinned history (--include-pinned to clear all)
+      pinboards [subcommand]     Manage Pinboards: list | create <name> [--color <c>]
+                                 | rename <board> <new> | color <board> <c> | rm <board>
+
+    PASTE STACK & DAEMON:
+      stack [subcommand]         Manage Paste Stack: status | push <target...>
+                                 | pop [--paste] | paste-all [--sep <mode>] | undo | reverse | clear
+      daemon [--no-capture]      Run the Pasto daemon: clipboard capture, socket, and MCP over HTTP
+      mcp [--http] [--port <p>]  Start MCP server (Streamable HTTP inside the daemon on :19845 by default;
+                                 --http runs standalone HTTP, default CLI subcommand runs stdio)
+      status                     Show Pasto daemon, IPC socket, SQLite store, and item counts
+      pause | resume             Pause or resume live clipboard monitoring
+      open | close               Open or close the bottom Pasto drawer
+
+    TARGETS:
+      Items accept a 1-based index (1 = newest), 'latest', 4+ char ID prefix, or full UUID.
+      Pinboards accept a Pinboard name (case-insensitive), 1-based index, or ID prefix.
+
+    GLOBAL FLAGS:
+      -j, --json                 Emit machine-readable JSON
+      -q, --quiet                Compact tabular / ID-only output
+      -h, --help                 Show this help message
+      -v, --version              Show version
+    """
+
+/// Arguments that don't add up to a command, in words for the user.
+@derive(Eq, Show)
+pub struct ParseError { pub message: str }
+
+/// How to print a command's result.
+@derive(Eq)
+pub struct Output {
+    pub json: bool = false,
+    pub quiet: bool = false,
+    pub raw: bool = false,
+    pub ocr: bool = false,
+    pub path: Option<str> = .None,
+}
+
+/// What the arguments ask for. `socket` is the `--socket` override.
+@derive(Eq)
+pub enum Invocation {
+    Help
+    Version
+    Mcp { http: bool, host: str, port: u16, socket: Option<str> }
+    Daemon { capture: bool, socket: Option<str> }
+    Run { request: pasto.protocol.Request, output: Output, socket: Option<str> }
+}
+
+/// A request for `command` with every optional field absent.
+pub fn request(command: str) -> pasto.protocol.Request {
+    pasto.protocol.Request {
+        command: command.clone(),
+        query: .None,
+        targets: .None,
+        text: .None,
+        title: .None,
+        clear_title: .None,
+        pinboard: .None,
+        create_pinboard_if_missing: .None,
+        color: .None,
+        file_paths: .None,
+        image_path: .None,
+        kind_filter: .None,
+        app_filter: .None,
+        since_filter: .None,
+        pinned_only: .None,
+        limit: .None,
+        plain_text: .None,
+        no_clipboard: .None,
+        include_pinned: .None,
+        target_app: .None,
+        include_raw_data: .None,
+        paste_on_pop: .None,
+        uti: .None,
+        separator: .None,
+        settings: .None,
+        position: .None,
+    }
+}
+
+/// A cursor over arguments.
+priv struct Args { items: Vec<str>, at: u64 }
+
+priv fn args_of(items: Vec<str>, from: u64) -> Args { Args { items: items.clone(), at: from } }
+
+priv fn Args.next(mut a: Args) -> Option<str> {
+    let next = a.items.get_cloned(a.at)
+    a.at += 1
+    next
+}
+
+/// The value after a flag.
+priv fn Args.value(mut a: Args, missing: str) -> str fails { ParseError } {
+    let .Some(v) = a.next() else { fail ParseError { message: missing.clone() } }
+    v
+}
+
+/// Everything not yet taken.
+priv fn Args.rest(mut a: Args) -> Vec<str> {
+    let out: Vec<str> = []
+    while a.next() is .Some(x) { out.push(x) }
+    out
+}
+
+priv fn bad<T>(message: str) -> T fails { ParseError } { fail ParseError { message: message.clone() } }
+
+/// Fails when `a` looks like a flag; a sub-command calls it on whatever it doesn't know.
+priv fn no_flag(a: str, command: str) fails { ParseError } {
+    if a.starts_with("-") { bad<()>("Unknown flag '$a' for `pasto $command`")? }
+}
+
+/// `words` after the first, joined by spaces, when there are any.
+priv fn tail_words(words: Vec<str>) -> Option<str> {
+    if words.len() < 2 { return .None }
+    .Some(std.text.join(words.slice(1, words.len()), " "))
+}
+
+/// Parses `args`, which leave out the program name. `stdin` is only read by `add` without text.
+pub fn parse(args: Vec<str>, stdin: () -> Option<str>) -> Invocation fails { ParseError } {
+    let output = Output {}
+    let socket: Option<str> = .None
+    let words: Vec<str> = []
+    let a = args_of(args, 0)
+    while a.next() is .Some(arg) {
+        match arg {
+            "--" => { words.append_move(a.rest()) },
+            "-h" | "--help" => return .Help,
+            "-v" | "--version" => return .Version,
+            "-j" | "--json" => { output.json = true },
+            "-q" | "--quiet" => { output.quiet = true },
+            "--raw" => { output.raw = true },
+            "--ocr" => { output.ocr = true },
+            "-o" | "--out" | "--output" => { output.path = .Some(a.value("Missing path after $arg")?) },
+            "--socket" => { socket = .Some(a.value("Missing path after --socket")?) },
+            _ => words.push(arg.clone()),
+        }
+    }
+    let .Some(first) = words.get_cloned(0) else { return .Help }
+    let command = first.lower()
+    let rest = args_of(words, 1)
+    match command {
+        "help" => return .Help,
+        "version" => return .Version,
+        "mcp" => return parse_mcp(mut rest, socket)?,
+        "daemon" => return parse_daemon(mut rest, socket)?,
+        _ => {},
+    }
+    let request = match command {
+        "status" | "pause" | "resume" => request(command),
+        "open" => request("openDrawer"),
+        "close" => request("closeDrawer"),
+        "add" => parse_add(mut rest, stdin)?,
+        "list" | "ls" => parse_list(mut rest, false)?,
+        "search" | "find" => parse_list(mut rest, true)?,
+        "get" | "cat" => parse_get(mut rest, output)?,
+        "copy" | "cp" => parse_copy(mut rest)?,
+        "paste" => parse_paste(mut rest)?,
+        "pin" => parse_pin(mut rest)?,
+        "unpin" => parse_unpin(mut rest)?,
+        "rename" => parse_rename(mut rest)?,
+        "rm" | "delete" => parse_delete(mut rest)?,
+        "clear" => parse_clear(mut rest)?,
+        "pinboards" | "boards" => parse_pinboards(mut rest)?,
+        "stack" => parse_stack(mut rest)?,
+        _ => bad("Unknown command '$command'. Run `pasto --help` for usage.")?,
+    }
+    .Run { request, output, socket }
+}
+
+priv fn parse_mcp(mut a: Args, socket: Option<str>) -> Invocation fails { ParseError } {
+    let http = false
+    let host = "127.0.0.1"
+    let port = MCP_PORT
+    while a.next() is .Some(arg) {
+        match arg {
+            "--http" => { http = true },
+            "--stdio" => { http = false },
+            "--host" | "--bind" => {
+                host = a.value("Missing host after $arg")?
+                http = true
+            },
+            "--port" | "-p" => {
+                port = parse_port(a.next() ?? "") ?? bad("Expected valid port (1024-65535) after $arg")?
+                http = true
+            },
+            _ => bad<()>("Unknown flag '$arg' for `pasto mcp`")?,
+        }
+    }
+    .Mcp { http, host, port, socket: socket.clone() }
+}
+
+priv fn parse_port(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) ?? 0
+    if n < 1024 || n > 65535 { return .None }
+    .Some(n.to_u16())
+}
+
+priv fn parse_daemon(mut a: Args, socket: Option<str>) -> Invocation fails { ParseError } {
+    let capture = true
+    while a.next() is .Some(arg) {
+        if arg != "--no-capture" { bad<()>("Unknown flag '$arg' for `pasto daemon`")? }
+        capture = false
+    }
+    .Daemon { capture, socket: socket.clone() }
+}
+
+priv fn parse_add(mut a: Args, stdin: () -> Option<str>) -> pasto.protocol.Request fails { ParseError } {
+    let title: Option<str> = .None
+    let pinboard: Option<str> = .None
+    let color: Option<str> = .None
+    let image: Option<str> = .None
+    let files: Vec<str> = []
+    let words: Vec<str> = []
+    let create = false
+    let plain = false
+    let no_clipboard = false
+    while a.next() is .Some(arg) {
+        match arg {
+            "-t" | "--title" => { title = .Some(a.value("Missing title after $arg")?) },
+            "-p" | "--pinboard" => { pinboard = .Some(a.value("Missing pinboard after $arg")?) },
+            "--create" | "--create-pinboard" => { create = true },
+            "-c" | "--color" => { color = .Some(a.value("Missing color after $arg")?) },
+            "-f" | "--file" => files.push(a.value("Missing file path after $arg")?),
+            "-i" | "--image" => { image = .Some(a.value("Missing image path after $arg")?) },
+            "--plain" => { plain = true },
+            "--no-clipboard" | "--history-only" => { no_clipboard = true },
+            _ => {
+                no_flag(arg, "add")?
+                words.push(arg.clone())
+            },
+        }
+    }
+    let r = request("addText")
+    r.title = title
+    r.pinboard = pinboard
+    r.create_pinboard_if_missing = .Some(create)
+    r.color = color
+    r.no_clipboard = .Some(no_clipboard)
+    if image.is_some() {
+        r.command = "addImage"
+        r.image_path = image
+        return r
+    }
+    if !files.is_empty() {
+        r.command = "addFiles"
+        r.file_paths = .Some(files)
+        return r
+    }
+    let text = if words.is_empty() { stdin() ?? "" } else { std.text.join(words, " ") }
+    if text.is_empty() { bad<()>("Provide text arguments, pipe stdin, or use --file / --image")? }
+    r.text = .Some(text)
+    r.plain_text = .Some(plain)
+    r
+}
+
+priv fn parse_list(mut a: Args, search: bool) -> pasto.protocol.Request fails { ParseError } {
+    let r = request(if search { "search" } else { "list" })
+    let limit: i64 = if search { 50 } else { 25 }
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        match arg {
+            "-k" | "--kind" | "--type" => { r.kind_filter = .Some(a.value("Missing kind after $arg")?) },
+            "-a" | "--app" => { r.app_filter = .Some(a.value("Missing app filter after $arg")?) },
+            "-p" | "--pinboard" => { r.pinboard = .Some(a.value("Missing pinboard after $arg")?) },
+            "-s" | "--since" => { r.since_filter = .Some(a.value("Missing date filter after $arg")?) },
+            "--pinned" => { r.pinned_only = .Some(true) },
+            "-n" | "--limit" => {
+                limit = std.num.parse_i64(a.next() ?? "") ?? -1
+                if limit < 0 { bad<()>("Invalid non-negative integer after $arg")? }
+            },
+            "--all" => { limit = 0 },
+            _ => {
+                if arg.starts_with("-") { bad<()>("Unknown flag '$arg'")? }
+                words.push(arg.clone())
+            },
+        }
+    }
+    let query = std.text.join(words, " ")
+    let filtered = r.kind_filter.is_some() || r.app_filter.is_some() || r.pinboard.is_some() || r.since_filter.is_some()
+    if search && query.is_empty() && !filtered {
+        bad<()>("Usage: pasto search <query> [--kind <kind>] [--app <app>] [--since <range>]")?
+    }
+    if !query.is_empty() { r.query = .Some(query) }
+    r.limit = .Some(limit)
+    r
+}
+
+priv fn parse_get(mut a: Args, output: Output) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("get")
+    let plain = false
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        match arg {
+            "--plain" => { plain = true },
+            "--uti" | "--format" => { r.uti = .Some(a.value("Missing UTI or format name after $arg")?) },
+            _ => {
+                no_flag(arg, "get")?
+                words.push(arg.clone())
+            },
+        }
+    }
+    r.targets = .Some([words.get_cloned(0) ?? "1"])
+    r.plain_text = .Some(plain)
+    r.include_raw_data = .Some(!output.ocr && !output.json && r.uti.is_none())
+    r
+}
+
+priv fn parse_copy(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("copy")
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        if arg == "--plain" {
+            r.plain_text = .Some(true)
+        } else {
+            no_flag(arg, "copy")?
+            words.push(arg)
+        }
+    }
+    r.targets = .Some([words.get_cloned(0) ?? "1"])
+    r
+}
+
+priv fn parse_paste(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("paste")
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        match arg {
+            "--plain" => { r.plain_text = .Some(true) },
+            "-a" | "--app" => { r.target_app = .Some(a.value("Missing application name after $arg")?) },
+            _ => {
+                no_flag(arg, "paste")?
+                words.push(arg.clone())
+            },
+        }
+    }
+    r.targets = .Some([words.get_cloned(0) ?? "1"])
+    r
+}
+
+priv fn parse_pin(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("pin")
+    let create = false
+    let board: Option<str> = .None
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        match arg {
+            "--create" | "--create-pinboard" => { create = true },
+            "-c" | "--color" => { r.color = .Some(a.value("Missing color after $arg")?) },
+            "-p" | "--pinboard" => { board = .Some(a.value("Missing pinboard name after $arg")?) },
+            _ => {
+                no_flag(arg, "pin")?
+                words.push(arg.clone())
+            },
+        }
+    }
+    let .Some(target) = words.get_cloned(0) else { return bad("Usage: pasto pin <target> [pinboard]")? }
+    r.targets = .Some([target])
+    r.pinboard = if board.is_some() { board } else { tail_words(words) }
+    r.create_pinboard_if_missing = .Some(create)
+    r
+}
+
+priv fn parse_unpin(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("unpin")
+    let board: Option<str> = .None
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        if arg == "-p" || arg == "--pinboard" {
+            board = .Some(a.value("Missing pinboard name after $arg")?)
+        } else {
+            no_flag(arg, "unpin")?
+            words.push(arg)
+        }
+    }
+    let .Some(target) = words.get_cloned(0) else { return bad("Usage: pasto unpin <target> [pinboard]")? }
+    r.targets = .Some([target])
+    r.pinboard = if board.is_some() { board } else { tail_words(words) }
+    r
+}
+
+priv fn parse_rename(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("rename")
+    let clear = false
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        if arg == "--clear" {
+            clear = true
+        } else {
+            no_flag(arg, "rename")?
+            words.push(arg)
+        }
+    }
+    let .Some(target) = words.get_cloned(0) else { return bad("Usage: pasto rename <target> <title> (or --clear)")? }
+    let title = tail_words(words)
+    if !clear && title.is_none() { bad<()>("Provide a new title or pass --clear")? }
+    r.targets = .Some([target])
+    r.clear_title = .Some(clear || title == .Some(""))
+    r.title = title
+    r
+}
+
+priv fn parse_delete(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let targets: Vec<str> = []
+    while a.next() is .Some(arg) {
+        if !arg.starts_with("-") { targets.push(arg) }
+    }
+    if targets.is_empty() { bad<()>("Usage: pasto rm <target...>")? }
+    let r = request("delete")
+    r.targets = .Some(targets)
+    r
+}
+
+priv fn parse_clear(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let pinned = false
+    let confirmed = false
+    while a.next() is .Some(arg) {
+        match arg {
+            "--include-pinned" | "--all" => { pinned = true },
+            "-y" | "--yes" | "--force" => { confirmed = true },
+            _ => bad<()>("Unknown flag '$arg' for `pasto clear`")?,
+        }
+    }
+    if !confirmed { bad<()>("Pass --yes to confirm clearing clipboard history")? }
+    let r = request("clear")
+    r.include_pinned = .Some(pinned)
+    r
+}
+
+priv fn parse_pinboards(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let sub = (a.next() ?? "list").lower()
+    match sub {
+        "list" | "ls" => request("pinboardsList"),
+        "create" | "add" | "new" => parse_board_create(mut a)?,
+        "rename" => {
+            let rest = a.rest()
+            let .Some(name) = tail_words(rest) else { return bad("Usage: pasto pinboards rename <board> <new-name>")? }
+            let r = request("pinboardRename")
+            r.pinboard = rest.get_cloned(0)
+            r.title = .Some(name)
+            r
+        },
+        "color" => {
+            let rest = a.rest()
+            if rest.len() < 2 { bad<()>("Usage: pasto pinboards color <board> <color>")? }
+            let r = request("pinboardColor")
+            r.pinboard = rest.get_cloned(0)
+            r.color = rest.get_cloned(1)
+            r
+        },
+        "rm" | "delete" | "remove" => {
+            let rest = a.rest()
+            if rest.is_empty() { bad<()>("Usage: pasto pinboards rm <board>")? }
+            let r = request("pinboardDelete")
+            r.pinboard = .Some(std.text.join(rest, " "))
+            r
+        },
+        _ => bad("Unknown pinboards subcommand '$sub'. Use: list, create, rename, color, rm")?,
+    }
+}
+
+priv fn parse_board_create(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let r = request("pinboardCreate")
+    let words: Vec<str> = []
+    while a.next() is .Some(arg) {
+        if arg == "-c" || arg == "--color" {
+            r.color = .Some(a.value("Missing color after $arg")?)
+        } else {
+            no_flag(arg, "pinboards create")?
+            words.push(arg)
+        }
+    }
+    let name = std.text.join(words, " ")
+    if name.is_empty() { bad<()>("Usage: pasto pinboards create <name> [--color <color>]")? }
+    r.title = .Some(name)
+    r
+}
+
+priv fn parse_stack(mut a: Args) -> pasto.protocol.Request fails { ParseError } {
+    let sub = (a.next() ?? "status").lower()
+    match sub {
+        "status" | "ls" | "list" => request("stackStatus"),
+        "push" | "add" | "enqueue" => {
+            let rest = a.rest()
+            let r = request("stackPush")
+            r.targets = .Some(if rest.is_empty() { ["1"] } else { rest })
+            r
+        },
+        "pop" | "next" => parse_stack_paste(mut a, false)?,
+        "paste-all" | "join" => parse_stack_paste(mut a, true)?,
+        "undo" => request("stackUndo"),
+        "clear" => request("stackClear"),
+        "reverse" => request("stackReverse"),
+        "start" => request("stackStart"),
+        "stop" => request("stackStop"),
+        _ => bad("Unknown stack subcommand '$sub'. Use: status, push, pop, reverse, clear, start, stop")?,
+    }
+}
+
+/// `stack pop`, or with `all` `stack paste-all`, which also takes a separator.
+priv fn parse_stack_paste(mut a: Args, all: bool) -> pasto.protocol.Request fails { ParseError } {
+    let r = request(if all { "stackPasteAll" } else { "stackPop" })
+    let name = if all { "paste-all" } else { "pop" }
+    let paste = false
+    if all { r.separator = .Some("newline") }
+    while a.next() is .Some(arg) {
+        if arg == "--paste" {
+            paste = true
+        } else if arg == "--plain" {
+            r.plain_text = .Some(true)
+        } else if all && (arg == "--sep" || arg == "--separator") {
+            r.separator = .Some(a.value("Missing separator after $arg")?)
+        } else {
+            bad<()>("Unknown flag '$arg' for `pasto stack $name`")?
+        }
+    }
+    r.paste_on_pop = .Some(paste)
+    r
+}

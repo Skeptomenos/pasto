@@ -1,0 +1,157 @@
+namespace pasto.cli_tests
+
+priv fn run_of(line: str) -> (pasto.protocol.Request, pasto.cli.Output) fails { pasto.cli.ParseError } {
+    let parsed = pasto.cli.parse(line.split("|"), { => .None })?
+    match parsed {
+        .Run { request, output, .. } => (request.clone(), output.clone()),
+        _ => fail pasto.cli.ParseError { message: "not a command to run" },
+    }
+}
+
+priv fn request_of(line: str) -> pasto.protocol.Request fails { pasto.cli.ParseError } { run_of(line)?.0 }
+
+/// The error text for arguments separated by `|`, or "" when they parse.
+priv fn error_of(line: str) -> str {
+    let r = try pasto.cli.parse(line.split("|"), { => .None })
+    if r is .Err(e) { e.message.clone() } else { "" }
+}
+
+test "add takes text, a title, a pinboard and history-only" {
+    let (r, out) = run_of("add|SELECT * FROM users;|-t|Users SQL|-p|Snippets|--create|--no-clipboard")?
+    assert !out.json
+    assert r.command == "addText"
+    assert r.text == .Some("SELECT * FROM users;")
+    assert r.title == .Some("Users SQL")
+    assert r.pinboard == .Some("Snippets")
+    assert r.create_pinboard_if_missing == .Some(true)
+    assert r.no_clipboard == .Some(true)
+}
+
+test "add reads stdin only without text" {
+    let parsed = pasto.cli.parse(["add", "--json", "--plain"], { => .Some("piped from stdin") })?
+    assert parsed is .Run { .. }
+    if parsed is .Run { request, output, .. } {
+        assert output.json
+        assert request.command == "addText"
+        assert request.text == .Some("piped from stdin")
+        assert request.plain_text == .Some(true)
+    }
+    let typed = pasto.cli.parse(["add", "typed"], { => .Some("piped") })?
+    assert typed is .Run { .. }
+    if typed is .Run { request, .. } { assert request.text == .Some("typed") }
+    assert error_of("add") == "Provide text arguments, pipe stdin, or use --file / --image"
+}
+
+test "add takes an image or files" {
+    let image = request_of("add|--image|/tmp/sample.png|-t|Diagram")?
+    assert image.command == "addImage"
+    assert image.image_path == .Some("/tmp/sample.png")
+    assert image.title == .Some("Diagram")
+    let files = request_of("add|-f|/tmp/a.txt|-f|/tmp/b.txt")?
+    assert files.command == "addFiles"
+    assert files.file_paths == .Some(["/tmp/a.txt", "/tmp/b.txt"])
+}
+
+test "search takes every filter" {
+    let (r, out) = run_of("search|auth token|--kind|code|--app|Ghostty|--since|week|-n|10|-q")?
+    assert out.quiet
+    assert r.command == "search"
+    assert r.query == .Some("auth token")
+    assert r.kind_filter == .Some("code")
+    assert r.app_filter == .Some("Ghostty")
+    assert r.since_filter == .Some("week")
+    assert r.limit == .Some(10)
+}
+
+test "list and search have their own default limits, and --all means no limit" {
+    assert request_of("ls")?.limit == .Some(25)
+    assert request_of("find|x")?.limit == .Some(50)
+    assert request_of("list|--all")?.limit == .Some(0)
+    assert request_of("list|--pinned")?.pinned_only == .Some(true)
+    assert request_of("list")?.pinned_only.is_none()
+}
+
+test "clear needs confirming" {
+    assert error_of("clear") == "Pass --yes to confirm clearing clipboard history"
+    let r = request_of("clear|--include-pinned|--yes")?
+    assert r.command == "clear" && r.include_pinned == .Some(true)
+}
+
+test "get, copy and paste default to the newest item" {
+    let get = request_of("cat")?
+    assert get.targets == .Some(["1"]) && get.include_raw_data == .Some(true)
+    assert request_of("get|2|--uti|text/html")?.include_raw_data == .Some(false)
+    assert request_of("get|--json")?.include_raw_data == .Some(false)
+    assert request_of("get|--ocr")?.include_raw_data == .Some(false)
+    assert request_of("cp|ab12|--plain")?.plain_text == .Some(true)
+    assert request_of("copy")?.plain_text.is_none()
+    let paste = request_of("paste|3|-a|Firefox")?
+    assert paste.targets == .Some(["3"]) && paste.target_app == .Some("Firefox")
+}
+
+test "pin and unpin take a board as words or a flag" {
+    let words = request_of("pin|1|Work|Stuff|--create|-c|indigo")?
+    assert words.pinboard == .Some("Work Stuff") && words.color == .Some("indigo")
+    assert words.create_pinboard_if_missing == .Some(true)
+    assert request_of("unpin|1|-p|Work")?.pinboard == .Some("Work")
+    assert request_of("unpin|1")?.pinboard.is_none()
+    assert error_of("pin") == "Usage: pasto pin <target> [pinboard]"
+}
+
+test "rename needs a title or --clear" {
+    assert request_of("rename|1|New|name")?.title == .Some("New name")
+    assert request_of("rename|1|--clear")?.clear_title == .Some(true)
+    assert request_of("rename|1|")?.clear_title == .Some(true)
+    assert error_of("rename|1") == "Provide a new title or pass --clear"
+}
+
+test "pinboard subcommands" {
+    assert request_of("pinboards")?.command == "pinboardsList"
+    let made = request_of("boards|new|My|Board|--color|red")?
+    assert made.command == "pinboardCreate" && made.title == .Some("My Board") && made.color == .Some("red")
+    let renamed = request_of("pinboards|rename|Work|Day|Job")?
+    assert renamed.pinboard == .Some("Work") && renamed.title == .Some("Day Job")
+    let colored = request_of("pinboards|color|Work|teal")?
+    assert colored.command == "pinboardColor" && colored.color == .Some("teal")
+    assert request_of("pinboards|rm|My|Board")?.pinboard == .Some("My Board")
+    assert error_of("pinboards|zap") == "Unknown pinboards subcommand 'zap'. Use: list, create, rename, color, rm"
+}
+
+test "stack subcommands" {
+    assert request_of("stack")?.command == "stackStatus"
+    assert request_of("stack|push")?.targets == .Some(["1"])
+    assert request_of("stack|enqueue|2|3")?.targets == .Some(["2", "3"])
+    assert request_of("stack|pop|--paste")?.paste_on_pop == .Some(true)
+    let all = request_of("stack|join|--sep|comma|--plain")?
+    assert all.command == "stackPasteAll" && all.separator == .Some("comma") && all.plain_text == .Some(true)
+    assert request_of("stack|paste-all")?.separator == .Some("newline")
+    assert error_of("stack|pop|--sep|x") == "Unknown flag '--sep' for `pasto stack pop`"
+}
+
+test "help, version, daemon and mcp" {
+    assert pasto.cli.parse([], { => .None })? is .Help
+    assert pasto.cli.parse(["list", "-h"], { => .None })? is .Help
+    assert pasto.cli.parse(["version"], { => .None })? is .Version
+    assert pasto.cli.parse(["daemon", "--no-capture"], { => .None })? == .Daemon { capture: false, socket: .None }
+    assert pasto.cli.parse(["mcp"], { => .None })? == .Mcp { http: false, host: "127.0.0.1", port: 19845, socket: .None }
+    assert pasto.cli.parse(["mcp", "--port", "2000", "--socket", "/s"], { => .None })?
+        == .Mcp { http: true, host: "127.0.0.1", port: 2000, socket: .Some("/s") }
+    assert pasto.cli.parse(["mcp", "--bind", "0.0.0.0"], { => .None })?
+        == .Mcp { http: true, host: "0.0.0.0", port: 19845, socket: .None }
+    assert error_of("mcp|--port|80") == "Expected valid port (1024-65535) after --port"
+}
+
+test "unknown commands and flags, and flags without a value" {
+    assert error_of("Zap") == "Unknown command 'zap'. Run `pasto --help` for usage."
+    assert error_of("get|--zap") == "Unknown flag '--zap' for `pasto get`"
+    assert error_of("list|--zap") == "Unknown flag '--zap'"
+    assert error_of("list|-n|x") == "Invalid non-negative integer after -n"
+    assert error_of("list|--limit") == "Invalid non-negative integer after --limit"
+    assert error_of("get|-o") == "Missing path after -o"
+    assert error_of("add|x|-p") == "Missing pinboard after -p"
+}
+
+test "words after -- are not global flags" {
+    let (r, out) = run_of("search|--|json")?
+    assert !out.json && r.query == .Some("json")
+}
