@@ -1,0 +1,123 @@
+/// Settings: defaults, limits and merging. `pasto.store` keeps them.
+namespace pasto.settings
+
+pub const MIN_HISTORY: i64 = 50
+pub const MAX_HISTORY: i64 = 5000
+pub const MIN_DRAWER_HEIGHT: i64 = 196
+pub const MAX_DRAWER_HEIGHT: i64 = 460
+pub const MIN_PORT: i64 = 1024
+pub const MAX_PORT: i64 = 65535
+
+pub const RECENTLY_USED: str = "Recently Used"
+pub const DATE_ADDED: str = "Date Added"
+
+/// A value that isn't one of a setting's choices.
+@derive(Eq, Show)
+pub struct InvalidSetting {
+    pub message: str,
+}
+
+/// Every setting at its default.
+pub fn defaults() -> pasto.protocol.Settings {
+    pasto.protocol.Settings {
+        launch_at_login: .Some(false),
+        check_for_updates_automatically: .Some(true),
+        paste_automatically: .Some(true),
+        plain_text_mode: .Some(false),
+        is_paused: .Some(false),
+        has_completed_onboarding: .Some(false),
+        use_transparent_background: .Some(true),
+        compact_mode: .Some(false),
+        drawer_height: .Some(306),
+        show_during_screen_sharing: .Some(true),
+        sound_effects_enabled: .Some(false),
+        cycle_pinboards_on_repeat_shortcut: .Some(false),
+        menu_bar_click_opens_popover_list: .Some(false),
+        plain_text_paste_shortcut_enabled: .Some(false),
+        mcp_http_server_enabled: .Some(true),
+        mcp_http_port: .Some(19845),
+        mcp_http_allow_remote: .Some(false),
+        capture_text: .Some(true),
+        capture_images: .Some(true),
+        capture_files: .Some(true),
+        history_limit: .Some(500),
+        sort_order: .Some(RECENTLY_USED.clone()),
+        auto_delete_interval: .Some("never"),
+        ignored_apps: .Some([]),
+        ignore_remote_clipboard: .Some(true),
+        ignore_password_managers: .Some(true),
+    }
+}
+
+priv fn pick<T: std.Clone>(changed: Option<T>, current: Option<T>) -> Option<T> {
+    if changed.is_some() { changed.clone() } else { current.clone() }
+}
+
+/// `current` with every key `changes` holds replaced.
+pub fn merge(current: pasto.protocol.Settings, changes: pasto.protocol.Settings) -> pasto.protocol.Settings {
+    pasto.protocol.Settings {
+        launch_at_login: pick(changes.launch_at_login, current.launch_at_login),
+        check_for_updates_automatically: pick(changes.check_for_updates_automatically, current.check_for_updates_automatically),
+        paste_automatically: pick(changes.paste_automatically, current.paste_automatically),
+        plain_text_mode: pick(changes.plain_text_mode, current.plain_text_mode),
+        is_paused: pick(changes.is_paused, current.is_paused),
+        has_completed_onboarding: pick(changes.has_completed_onboarding, current.has_completed_onboarding),
+        use_transparent_background: pick(changes.use_transparent_background, current.use_transparent_background),
+        compact_mode: pick(changes.compact_mode, current.compact_mode),
+        drawer_height: pick(changes.drawer_height, current.drawer_height),
+        show_during_screen_sharing: pick(changes.show_during_screen_sharing, current.show_during_screen_sharing),
+        sound_effects_enabled: pick(changes.sound_effects_enabled, current.sound_effects_enabled),
+        cycle_pinboards_on_repeat_shortcut: pick(changes.cycle_pinboards_on_repeat_shortcut, current.cycle_pinboards_on_repeat_shortcut),
+        menu_bar_click_opens_popover_list: pick(changes.menu_bar_click_opens_popover_list, current.menu_bar_click_opens_popover_list),
+        plain_text_paste_shortcut_enabled: pick(changes.plain_text_paste_shortcut_enabled, current.plain_text_paste_shortcut_enabled),
+        mcp_http_server_enabled: pick(changes.mcp_http_server_enabled, current.mcp_http_server_enabled),
+        mcp_http_port: pick(changes.mcp_http_port, current.mcp_http_port),
+        mcp_http_allow_remote: pick(changes.mcp_http_allow_remote, current.mcp_http_allow_remote),
+        capture_text: pick(changes.capture_text, current.capture_text),
+        capture_images: pick(changes.capture_images, current.capture_images),
+        capture_files: pick(changes.capture_files, current.capture_files),
+        history_limit: pick(changes.history_limit, current.history_limit),
+        sort_order: pick(changes.sort_order, current.sort_order),
+        auto_delete_interval: pick(changes.auto_delete_interval, current.auto_delete_interval),
+        ignored_apps: pick(changes.ignored_apps, current.ignored_apps),
+        ignore_remote_clipboard: pick(changes.ignore_remote_clipboard, current.ignore_remote_clipboard),
+        ignore_password_managers: pick(changes.ignore_password_managers, current.ignore_password_managers),
+    }
+}
+
+/// `s` with its numbers brought inside their limits.
+pub fn clamped(s: pasto.protocol.Settings) -> pasto.protocol.Settings {
+    pasto.protocol.Settings {
+        drawer_height: .Some(std.num.clamp(s.drawer_height ?? 306, MIN_DRAWER_HEIGHT, MAX_DRAWER_HEIGHT)),
+        mcp_http_port: .Some(std.num.clamp(s.mcp_http_port ?? 19845, MIN_PORT, MAX_PORT)),
+        history_limit: .Some(std.num.clamp(s.history_limit ?? 500, MIN_HISTORY, MAX_HISTORY)),
+        ..s.clone()
+    }
+}
+
+/// Refuses a sort order or auto-delete interval that doesn't exist.
+pub fn check(changes: pasto.protocol.Settings) fails { InvalidSetting } {
+    if changes.sort_order is .Some(order) {
+        if order != RECENTLY_USED && order != DATE_ADDED {
+            fail InvalidSetting { message: "Unknown sortOrder '$order'. Use: $RECENTLY_USED, $DATE_ADDED" }
+        }
+    }
+    if changes.auto_delete_interval is .Some(interval) {
+        if interval != "never" && interval_seconds(interval).is_none() {
+            fail InvalidSetting { message: "Unknown autoDeleteInterval '$interval'. Use: never, oneHour, threeHours, twelveHours, oneDay, sevenDays, thirtyDays" }
+        }
+    }
+}
+
+/// How old an unpinned item may get, or `None` when items are kept.
+pub fn interval_seconds(name: str) -> Option<i64> {
+    match name {
+        "oneHour" => .Some(3600),
+        "threeHours" => .Some(3 * 3600),
+        "twelveHours" => .Some(12 * 3600),
+        "oneDay" => .Some(24 * 3600),
+        "sevenDays" => .Some(7 * 24 * 3600),
+        "thirtyDays" => .Some(30 * 24 * 3600),
+        _ => .None,
+    }
+}

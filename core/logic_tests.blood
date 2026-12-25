@@ -1,0 +1,225 @@
+/// Ports of the Swift tests for pure logic, plus the edge cases the port could get wrong.
+namespace pasto.logic_tests
+
+priv fn color(s: str) -> pasto.color.Rgba fails { NotFound } {
+    let .Some(c) = pasto.color.parse(s) else { fail NotFound {} }
+    c
+}
+
+priv fn hex(s: str) -> str {
+    if pasto.color.parse(s) is .Some(c) { c.hex() } else { "" }
+}
+
+test "hex, rgb and hsl colours parse and format as in the Swift app" {
+    let indigo = color("#5856D6")?
+    assert indigo.hex() == "#5856D6"
+    assert indigo.rgb_string() == "rgb(88, 86, 214)"
+    assert indigo.hsl_string() == "hsl(241, 61%, 59%)"
+    assert indigo.prefers_light_foreground()
+    let yellow = color("#FF0")?
+    assert yellow.hex() == "#FFFF00" && !yellow.prefers_light_foreground()
+    let coral = color("rgb(242, 59, 59)")?
+    assert coral.hex() == "#F23B3B" && coral.prefers_light_foreground()
+    assert hex("hsl(120, 100%, 50%)") == "#00FF00"
+}
+
+test "colours accept every spelling the Swift parser does" {
+    assert hex("  #0a84ff;\n") == "#0A84FF"
+    assert hex("#F0F8") == "#FF00FF"
+    assert hex("RGB(100%, 0%, 50%)") == "#FF0080"
+    assert hex("rgb(10 20 30 / 50%)") == "#0A141E"
+    assert hex("hsla(-120deg, 100%, 50%, 0.25)") == "#0000FF"
+    let half = color("rgba(1, 2, 3, 0.5)")?
+    assert half.rgb_string() == "rgba(1, 2, 3, 0.50)"
+    assert color("#FFFFFF")?.hsl_string() == "hsl(0, 0%, 100%)"
+}
+
+test "text that only mentions a colour isn't one" {
+    for s in ["", ";", "Hello #5856D6 world", "#ZZZZZZ", "#12345", "rgb(1, 2)", "rgb(256, 0, 0)", "rgb(1, 2, 3", "rgba(1, 2, 3, 2)", "hsl(1, 2, 3)", "hsl(0, 101%, 5%)", "rgb(nan, 1, 2)", "red"] {
+        assert pasto.color.parse(s).is_none()
+    }
+}
+
+test "Pinboard colours take palette names and hex with or without the hash" {
+    assert pasto.color.pinboard_hex(.None) == .Some("#0A84FF")
+    assert pasto.color.pinboard_hex(.Some("  ")) == .Some("#0A84FF")
+    assert pasto.color.pinboard_hex(.Some("Indigo")) == .Some("#5856D6")
+    assert pasto.color.pinboard_hex(.Some("grey")) == .Some("#8E8E93")
+    assert pasto.color.pinboard_hex(.Some("ff9f0a")) == .Some("#FF9F0A")
+    assert pasto.color.pinboard_hex(.Some("rgb(255, 0, 0)")) == .Some("#FF0000")
+    assert pasto.color.pinboard_hex(.Some("chartreuse")).is_none()
+}
+
+const SWIFT_VIEW: str = """
+    struct ContentView: View {
+        var body: some View {
+            Text("Hello")
+        }
+    }
+    """
+
+test "text is classified into Paste's card kinds" {
+    assert pasto.kind.detect("https://pasteapp.io/updates").kind == "link"
+    let color = pasto.kind.detect("#0A84FF")
+    assert color.kind == "color" && color.color_hex == .Some("#0A84FF") && color.url.is_none()
+    assert pasto.kind.detect(SWIFT_VIEW).kind == "code"
+    assert pasto.kind.detect("Remember to buy coffee beans tomorrow morning.").kind == "text"
+    assert pasto.kind.detect("").kind == "text"
+}
+
+test "code is recognised by JSON, shell commands, openings and punctuation" {
+    for s in [
+        "{\"name\": 1}",
+        "[{ \"a\": 1 }]",
+        "git status --short",
+        "Example:\n\nfn main() {}",
+        "a => {\n  b();\n  c();\n}",
+    ] {
+        assert pasto.kind.looks_like_code(s)
+    }
+    for s in ["git ok", "https://example.com/a{b:c}", "Dear all,\n  see you\n  tomorrow", "Let us meet at noon", "#0A84FF"] {
+        assert !pasto.kind.looks_like_code(s)
+    }
+}
+
+test "only a lone web address with a host is a link" {
+    assert pasto.kind.single_url(" HTTPS://User@Example.com:8080/a?b#c \n") == .Some("HTTPS://User@Example.com:8080/a?b#c")
+    assert pasto.kind.single_url("http://[::1]/x").is_some()
+    for s in ["https://", "https:///path", "https://a b", "ftp://example.com", "see https://example.com", "https://host:port/", "example.com", "http://<x>"] {
+        assert pasto.kind.single_url(s).is_none()
+    }
+}
+
+test "previews are one line of at most 96 characters" {
+    assert pasto.text.single_line_preview("a\r\nb\nc") == "a ↵ b ↵ c"
+    let exact = std.text.repeat("é", 96)
+    assert pasto.text.single_line_preview(exact) == exact
+    let long = pasto.text.single_line_preview(std.text.repeat("é", 97))
+    assert pasto.text.count(long) == 96 && long.ends_with("é...")
+    // Each break grows to three characters, so 40 of them no longer fit.
+    assert pasto.text.count(pasto.text.single_line_preview(std.text.repeat("a\n", 40))) == 96
+}
+
+test "lengths count what a reader sees" {
+    assert pasto.text.count("👩‍👩‍👧e\u{301}\r\n") == 3
+    assert pasto.text.prefix("👩‍👩‍👧ab", 2) == "👩‍👩‍👧a"
+    assert pasto.text.prefix("ab", 9) == "ab"
+}
+
+test "trimming handles Unicode spaces" {
+    assert pasto.text.trim("\u{a0}\u{3000} a b \u{2028}\n") == "a b"
+    assert pasto.text.trim_spaces(" \t\na ") == "\na"
+    assert pasto.text.trim(" \n ") == ""
+    assert pasto.text.non_blank(.Some(" \n")).is_none()
+}
+
+test "folding ignores case and accents" {
+    assert pasto.text.fold("Crème BRÛLÉE Ångström") == "creme brulee angstrom"
+    assert pasto.text.fold("cafe\u{301}") == "cafe"
+    assert pasto.text.fold("ŽLUŤOUČKÝ KŮŇ Đ") == "zlutoucky kun đ"
+    assert pasto.text.fold("Tiếng Việt") == "tieng viet"
+    assert pasto.text.fold("ПРИВЕТ 日本") == "привет 日本"
+    assert pasto.text.fold("ÿ ź ż ſ") == "y z z s"
+}
+
+test "hashes and base64 match known values" {
+    assert pasto.text.sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert pasto.text.base64(b"hello") == "aGVsbG8="
+    assert pasto.text.base64(b"") == ""
+}
+
+test "format labels and names bridge MIME and Apple types" {
+    assert pasto.kind.format_label("text/plain;charset=utf-8") == "TXT"
+    assert pasto.kind.format_label("text/html") == "HTML"
+    assert pasto.kind.format_label("image/webp") == "WEBP"
+    assert pasto.kind.format_label("image/x-xcf") == "XCF"
+    assert pasto.kind.canonical_format("public.png") == "image/png"
+    assert pasto.kind.canonical_format(" HTML ") == "text/html"
+    assert pasto.kind.canonical_format("image/webp") == "image/webp"
+    assert pasto.kind.canonical_format("txt") == "text/plain;charset=utf-8"
+    assert pasto.kind.canonical_format("com.adobe.pdf") == "application/pdf"
+    assert pasto.kind.canonical_format("com.adobe.illustrator.ai") == "com.adobe.illustrator.ai"
+    assert pasto.kind.format_label("com.adobe.illustrator.ai") == "AI"
+    assert pasto.kind.format_label("com.seriflabs.persona.nodes") == "AFFINITY"
+    assert pasto.kind.to_uti("text/html") == "public.html"
+    assert pasto.kind.to_uti("com.adobe.illustrator.ai") == "com.adobe.illustrator.ai"
+}
+
+test "date filters use local days and rolling spans" {
+    // 2026-12-25 00:30 in UTC+1, which is still the 24th in UTC.
+    let now = std.time.parse_rfc3339("2026-12-24T23:30:00Z")?
+    let today = pasto.kind.DateFilter.Today.span(now, 3600)
+    assert today.from_ns == std.time.parse_rfc3339("2026-12-24T23:00:00Z")?.ns
+    let yesterday = pasto.kind.DateFilter.Yesterday.span(now, 3600)
+    assert yesterday.to_ns == today.from_ns
+    assert yesterday.from_ns == std.time.parse_rfc3339("2026-12-23T23:00:00Z")?.ns
+    let west = pasto.kind.DateFilter.Today.span(now, -8 * 3600)
+    assert west.from_ns == std.time.parse_rfc3339("2026-12-24T08:00:00Z")?.ns
+    let week = pasto.kind.DateFilter.Last7Days.span(now, 3600)
+    assert week.from_ns == std.time.parse_rfc3339("2026-12-17T23:30:00Z")?.ns
+    assert pasto.kind.DateFilter.parse("Last-Week") == .Some(.Last7Days)
+    assert pasto.kind.DateFilter.parse("fortnight").is_none()
+}
+
+test "separators join by preset or by escaped text" {
+    assert pasto.stack.join(["One", "Two"], "bullets") == "- One\n- Two"
+    assert pasto.stack.join(["a", "b"], "Comma") == "a, b"
+    assert pasto.stack.join(["a", "b"], "newline") == "a\nb"
+    assert pasto.stack.join(["a", "b"], "tab") == "a\tb"
+    assert pasto.stack.join(["a", "b"], "space") == "a b"
+    assert pasto.stack.join(["a", "b"], "\\n--\\t") == "a\n--\tb"
+}
+
+test "the Paste Stack queues, reverses, pops and undoes" {
+    let s = pasto.stack.Stack.new()
+    s.start(["a", "b", "c", "a"])
+    assert s.active && s.ids == ["a", "b", "c"]
+    s.reverse()
+    assert s.pop() == .Some("c")
+    assert s.ids == ["b", "a"]
+    assert s.undo_last()
+    assert s.ids == ["c", "b", "a"]
+    assert !s.undo_last()
+}
+
+test "the Paste Stack reorders, and one undo restores one removal" {
+    let s = pasto.stack.Stack.new()
+    s.start(["a", "b", "c", "d"])
+    assert s.move_to("d", 0) && s.ids == ["d", "a", "b", "c"]
+    assert !s.move_to("d", 4) && !s.move_to("x", 0)
+    s.take(["d", "b"])
+    assert s.ids == ["a", "c"]
+    assert s.undo_last() && s.ids == ["d", "a", "b", "c"]
+    s.enqueue("d")
+    assert s.ids == ["a", "b", "c", "d"]
+}
+
+test "the Paste Stack forgets deleted items, even those undo would restore" {
+    let s = pasto.stack.Stack.new()
+    s.start(["a", "b", "c"])
+    let _ = s.pop()
+    assert s.forget(["a", "b"])
+    assert s.ids == ["c"] && !s.undo_last()
+    assert !s.forget(["zzz"])
+    s.clear()
+    assert s.pop().is_none() && s.active
+}
+
+test "settings merge changed keys and clamp numbers" {
+    let changes = std.json.decode<pasto.protocol.Settings>("{\"historyLimit\":9999,\"drawerHeight\":1,\"mcpHTTPPort\":80,\"compactMode\":true}")?
+    let s = pasto.settings.clamped(pasto.settings.merge(pasto.settings.defaults(), changes))
+    assert s.history_limit == .Some(5000) && s.drawer_height == .Some(196) && s.mcp_http_port == .Some(1024)
+    assert s.compact_mode == .Some(true) && s.capture_text == .Some(true)
+    assert pasto.settings.clamped(pasto.settings.defaults()) == pasto.settings.defaults()
+}
+
+test "settings refuse choices that don't exist" {
+    let bad = std.json.decode<pasto.protocol.Settings>("{\"sortOrder\":\"Invalid\"}")?
+    assert (try pasto.settings.check(bad)) is .Err(_)
+    let worse = std.json.decode<pasto.protocol.Settings>("{\"autoDeleteInterval\":\"Invalid\"}")?
+    assert (try pasto.settings.check(worse)) is .Err(_)
+    pasto.settings.check(pasto.settings.defaults())?
+    assert pasto.settings.interval_seconds("never").is_none()
+    assert pasto.settings.interval_seconds("threeHours") == .Some(10800)
+    assert pasto.settings.interval_seconds("thirtyDays") == .Some(2592000)
+}
